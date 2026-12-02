@@ -288,20 +288,7 @@ impl OpenThaiAsr {
             return Ok(String::new());
         }
         let t_start = std::time::Instant::now();
-        let (feats, t) = log_mel(audio);
-        let t_mel = t_start.elapsed();
-        let prompt = if mixed_english { PROMPT_THAI_ENGLISH } else { PROMPT_THAI };
-        let enc_out = self.encoder.run(ort::inputs![
-            "audio_signal" => Tensor::from_array(([1usize, N_MELS, t], feats))?,
-            "length" => Tensor::from_array(([1usize], vec![t as i64]))?,
-            "prompt_index" => Tensor::from_array(([1usize], vec![prompt]))?,
-        ])?;
-        let (shape, data) = enc_out["encoded"].try_extract_tensor::<f32>()?;
-        let mut frames = shape[1] as usize;
-        let (_, enc_len) = enc_out["encoded_length"].try_extract_tensor::<i64>()?;
-        frames = frames.min(enc_len[0] as usize);
-        let encoded: Vec<f32> = data[..frames * ENC_DIM].to_vec();
-        drop(enc_out);
+        let (encoded, frames, t_mel) = self.encode(audio, mixed_english)?;
         let t_enc = t_start.elapsed();
 
         let short = audio.len() < 2 * SAMPLE_RATE as usize;
@@ -315,6 +302,32 @@ impl OpenThaiAsr {
         }
         let quiet = if self.pause_frames > 0 { crate::segment::quiet_frames(audio, SAMPLE_RATE as usize) } else { Vec::new() };
         Ok(self.detokenize(&ids, &at, &quiet, vocabulary))
+    }
+
+    /// Log-mel features through the encoder: (encoded frames [frames * ENC_DIM], frames, time
+    /// the features took).
+    fn encode(&mut self, audio: &[f32], mixed_english: bool) -> Result<(Vec<f32>, usize, std::time::Duration)> {
+        let t_start = std::time::Instant::now();
+        let (feats, t) = log_mel(audio);
+        let t_mel = t_start.elapsed();
+        let prompt = if mixed_english { PROMPT_THAI_ENGLISH } else { PROMPT_THAI };
+        let enc_out = self.encoder.run(ort::inputs![
+            "audio_signal" => Tensor::from_array(([1usize, N_MELS, t], feats))?,
+            "length" => Tensor::from_array(([1usize], vec![t as i64]))?,
+            "prompt_index" => Tensor::from_array(([1usize], vec![prompt]))?,
+        ])?;
+        let (shape, data) = enc_out["encoded"].try_extract_tensor::<f32>()?;
+        let frames = (shape[1] as usize).min(enc_out["encoded_length"].try_extract_tensor::<i64>()?.1[0] as usize);
+        Ok((data[..frames * ENC_DIM].to_vec(), frames, t_mel))
+    }
+
+    /// For evaluation (`poodpim nbest`): every hypothesis the beam search ends with, best first,
+    /// as (text, score with hotword bonus, score of the model alone). Text as `transcribe` gives.
+    pub fn nbest(&mut self, audio: &[f32], vocabulary: &Hotwords) -> Result<Vec<(String, f32, f32)>> {
+        let (encoded, frames, _) = self.encode(audio, true)?;
+        let hyps = self.beam_search_all(&encoded, frames, self.beam, self.beam_blank_bias, vocabulary)?;
+        let quiet = if self.pause_frames > 0 { crate::segment::quiet_frames(audio, SAMPLE_RATE as usize) } else { Vec::new() };
+        Ok(hyps.into_iter().map(|h| (self.detokenize(&h.tokens, &h.frames, &quiet, vocabulary), h.score, h.plain)).collect())
     }
 
     fn greedy(&mut self, enc: &[f32], frames: usize, blank_bias: f32) -> Result<(Vec<usize>, Vec<u32>)> {
@@ -363,6 +376,11 @@ impl OpenThaiAsr {
     /// `BEAM_SYMBOLS_PER_FRAME` pieces in one 80 ms frame (fast speech needs more than one;
     /// with a single one, letters went missing), but only while it can still make the beam.
     fn beam_search(&mut self, enc: &[f32], frames: usize, beam: usize, blank_bias: f32, hw: &Hotwords) -> Result<(Vec<usize>, Vec<u32>)> {
+        Ok(self.beam_search_all(enc, frames, beam, blank_bias, hw)?.into_iter().next().map(|h| (h.tokens, h.frames)).unwrap_or_default())
+    }
+
+    /// Every hypothesis left at the end, best first (an unfinished hotword match doesn't count).
+    fn beam_search_all(&mut self, enc: &[f32], frames: usize, beam: usize, blank_bias: f32, hw: &Hotwords) -> Result<Vec<Hyp>> {
         const BEAM_SYMBOLS_PER_FRAME: usize = 3;
         let mut hyps = vec![Hyp {
             tokens: Vec::new(),
@@ -402,12 +420,11 @@ impl OpenThaiAsr {
             hyps = merge_and_prune(ended, beam, self.reserve);
         }
         // An unfinished hotword match doesn't count.
-        let best = hyps
-            .into_iter()
-            .max_by(|a, b| (a.score - hw.pending(a.ctx)).total_cmp(&(b.score - hw.pending(b.ctx))))
-            .map(|h| (h.tokens, h.frames))
-            .unwrap_or_default();
-        Ok(best)
+        for h in &mut hyps {
+            h.score -= hw.pending(h.ctx);
+        }
+        hyps.sort_by(|a, b| b.score.total_cmp(&a.score));
+        Ok(hyps)
     }
 
     /// One decoder call for all `hyps` on `frame`: for each, the blank extension (emitted =

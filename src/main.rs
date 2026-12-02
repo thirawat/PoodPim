@@ -73,6 +73,7 @@ fn main() -> Result<()> {
         None | Some("run") => app::run(),
         Some("transcribe") => transcribe(&args[1..]),
         Some("postprocess") => postprocess(&args[1..]),
+        Some("nbest") => nbest(&args[1..]),
         Some("download") if args.get(1).map(String::as_str) == Some("--check") => {
             for (f, size) in model::remote_sizes()? {
                 out!("{f}\t{:.1} MB", size as f64 / 1e6);
@@ -150,6 +151,42 @@ fn postprocess(args: &[String]) -> Result<()> {
         let text = poodpim::hotwords::thai_acronyms_to_latin(&text);
         let text = vocabulary.canonical_case(&vocabulary.fix_doubled_letters(&text));
         out!("{}", poodpim::corrections::finish(text.trim(), &fixes, !args.iter().any(|a| a == "--no-digits")));
+    }
+    Ok(())
+}
+
+/// For tools/asr-eval: each file decoded whole (no cuts at pauses: clips of up to ~25 s) with
+/// the beam search, one JSON line per file with every final hypothesis, best first:
+/// {"file", "hyps": [{"text", "score", "plain"}]}. Text after the corrections if given.
+/// Not in the help: a measuring tool, not for users.
+fn nbest(args: &[String]) -> Result<()> {
+    let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1));
+    let vocab_text = match arg("--vocabulary") {
+        Some(f) => std::fs::read_to_string(f)?,
+        None => poodpim::hotwords::read_user_list().0,
+    };
+    let vocabulary = poodpim::hotwords::Hotwords::new(&vocab_text);
+    let fixes = match arg("--corrections") {
+        Some(f) => poodpim::corrections::Corrections::new(&std::fs::read_to_string(f)?),
+        None => poodpim::corrections::Corrections::default(),
+    };
+    let mut asr = asr::OpenThaiAsr::load(&model::model_dir())?;
+    let mut skip = false;
+    for a in args {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        if a == "--vocabulary" || a == "--corrections" {
+            skip = true;
+            continue;
+        }
+        let audio = audio::load_audio(std::path::Path::new(a))?.audio;
+        let hyps: Vec<serde_json::Value> = asr
+            .nbest(&audio, &vocabulary)?
+            .into_iter()
+            .map(|(t, score, plain)| serde_json::json!({"text": poodpim::corrections::finish(&t, &fixes, true), "score": score, "plain": plain}))
+            .collect();
+        out!("{}", serde_json::json!({"file": a, "hyps": hyps}));
     }
     Ok(())
 }
