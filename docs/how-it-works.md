@@ -158,6 +158,13 @@ The model hears many English words in Thai speech but spells them by ear ("จ�
   that is taken back if the match fails. The list is reloaded when the file changes, and sent
   to the serverless backend in the `x-poodpim-vocabulary` header. An empty list means plain
   greedy decoding.
+- **The model's own reading is kept too.** Hypotheses part-way through a hotword carry
+  bonus they may lose, and could fill the whole beam: the speech they replaced was then lost
+  for good ("ลองถามแชท GPT กับ Gemini ดูก่อนแล้วค่อยเขียนโค้ด" came out as "…กับ Cwindows").
+  So besides the 6 best, the beam keeps the 2 best by the model's score alone. On both sets
+  below this lowered CER (tech 24.0 → 23.2%, BA 26.0 → 24.9%) and found more English words
+  (63.0 → 65.2%, 50.0 → 51.2%) at no measurable cost in time; beams of 8 or 12 without it
+  did less well.
 - **Acronyms.** Tech acronyms spelled in Thai are written in Latin ("จีพียู" → "GPU").
 - **Corrections.** Replacements applied after decoding, in the app, so with either backend
   (lines `heard, heard = wanted`; started from [assets/corrections.txt](../assets/corrections.txt)).
