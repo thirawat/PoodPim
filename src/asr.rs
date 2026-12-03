@@ -119,22 +119,62 @@ struct Hyp {
     s1: Vec<f32>,
     s2: Vec<f32>,
     score: f32,
+    /// `score` without any hotword bonus: what the model alone thinks of this text.
+    plain: f32,
     ctx: crate::hotwords::State,
 }
 
-/// Hypotheses with the same text are one (scores log-added); keeps the best `beam`, best first.
-fn merge_and_prune(mut hyps: Vec<Hyp>, beam: usize) -> Vec<Hyp> {
+fn log_add(a: f32, b: f32) -> f32 {
+    let (hi, lo) = (a.max(b), a.min(b));
+    hi + (1.0 + (lo - hi).exp()).ln()
+}
+
+/// The `n`th best plain score among `hyps`: -inf if there are fewer, +inf if `n` is 0 (no
+/// reserve, so no hypothesis is kept for its plain score).
+fn nth_best_plain(hyps: &[Hyp], n: usize) -> f32 {
+    if n == 0 || hyps.len() < n {
+        return if n == 0 { f32::INFINITY } else { f32::NEG_INFINITY };
+    }
+    let mut p: Vec<f32> = hyps.iter().map(|h| h.plain).collect();
+    p.sort_by(|a, b| b.total_cmp(a));
+    p[n - 1]
+}
+
+/// Hypotheses with the same text are one (scores log-added). Keeps the best `beam` by score,
+/// plus any of the best `reserve` by `plain` score that missed the cut; best score first.
+///
+/// The reserve is there because the hotword bonus is earned piece by piece and only taken back
+/// when a match fails: by then, hypotheses chasing English words could have pushed every
+/// other one out of a small beam, and the speech they replaced was lost ("…ดูก่อนแล้วค่อยเขียน
+/// โค้ด…" decoded as "Cwindows"). The reserve keeps the model's own best reading alive.
+fn merge_and_prune(mut hyps: Vec<Hyp>, beam: usize, reserve: usize) -> Vec<Hyp> {
     hyps.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let mut out: Vec<Hyp> = Vec::with_capacity(beam);
+    let mut all: Vec<Hyp> = Vec::with_capacity(hyps.len());
     for h in hyps {
-        if let Some(m) = out.iter_mut().find(|m| m.tokens == h.tokens) {
-            let (a, c) = (m.score.max(h.score), m.score.min(h.score));
-            m.score = a + (1.0 + (c - a).exp()).ln();
-        } else if out.len() < beam {
-            out.push(h);
+        if let Some(m) = all.iter_mut().find(|m| m.tokens == h.tokens) {
+            m.score = log_add(m.score, h.score);
+            m.plain = log_add(m.plain, h.plain);
+        } else {
+            all.push(h);
         }
     }
-    out
+    if all.len() <= beam {
+        return all;
+    }
+    let mut rest = all.split_off(beam);
+    if reserve > 0 {
+        // The best `reserve` by plain score overall: those not in the beam already join it.
+        let mut plains: Vec<f32> = all.iter().chain(rest.iter()).map(|h| h.plain).collect();
+        plains.sort_by(|a, b| b.total_cmp(a));
+        let cut = plains[reserve.min(plains.len()) - 1];
+        let kept = all.iter().filter(|h| h.plain >= cut).count();
+        rest.sort_by(|a, b| b.plain.total_cmp(&a.plain));
+        rest.truncate(reserve.saturating_sub(kept));
+        rest.retain(|h| h.plain >= cut);
+        rest.sort_by(|a, b| b.score.total_cmp(&a.score));
+        all.append(&mut rest);
+    }
+    all
 }
 
 /// ONNX Runtime allows one environment per process, so every load shares this one. (Building
@@ -159,6 +199,7 @@ pub struct OpenThaiAsr {
     blank: usize,
     /// Beam search settings (tuned on tools/asr-eval; env overrides for tuning only).
     beam: usize,
+    reserve: usize,
     bonus: f32,
     beam_blank_bias: f32,
     /// Silence between two tokens, in 80 ms frames, that becomes a space (0 = off).
@@ -220,13 +261,17 @@ impl OpenThaiAsr {
         // most English terms in that voice (50% vs 39% with beam 4 / 1.5) with fewer wrong
         // Latin words, and more on the podcast (63% vs 59%) at the same CER; beams of 8-12 or
         // bigger bonuses found a few more words but put in more wrong ones. Decoding takes
-        // about 1.8x as long as with beam 4. The variables are for re-tuning, not for users.
+        // about 1.8x as long as with beam 4. A reserve of 2 (see merge_and_prune) lowered CER
+        // on both sets (tech 24.0 -> 23.2%, BA 26.0 -> 24.9%) and found more English words
+        // (63.0 -> 65.2%, 50.0 -> 51.2%) at no measurable cost; 3 did worse, and beams of 8 or
+        // 12 without it less well. The variables are for re-tuning, not for users.
         let envf = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
         let beam = env_n("POODPIM_BEAM", 6);
         let bonus = envf("POODPIM_BONUS", 2.0);
         let beam_blank_bias = envf("POODPIM_BEAM_BLANK_BIAS", -0.5);
+        let reserve = env_n("POODPIM_BEAM_RESERVE", 2);
         let pause_frames = env_n("POODPIM_PAUSE_FRAMES", PAUSE_FRAMES as usize) as u32;
-        let mut asr = Self { _env: env, encoder, decoder, tokens, blank, beam, bonus, beam_blank_bias, pause_frames };
+        let mut asr = Self { _env: env, encoder, decoder, tokens, blank, beam, reserve, bonus, beam_blank_bias, pause_frames };
         // ONNX Runtime is slow on its first runs (allocations, kernel set-up); warm it up
         // so the first real dictation is fast.
         let noise: Vec<f32> = (0..SAMPLE_RATE as usize * 3).map(|i| ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.01).collect();
@@ -243,20 +288,7 @@ impl OpenThaiAsr {
             return Ok(String::new());
         }
         let t_start = std::time::Instant::now();
-        let (feats, t) = log_mel(audio);
-        let t_mel = t_start.elapsed();
-        let prompt = if mixed_english { PROMPT_THAI_ENGLISH } else { PROMPT_THAI };
-        let enc_out = self.encoder.run(ort::inputs![
-            "audio_signal" => Tensor::from_array(([1usize, N_MELS, t], feats))?,
-            "length" => Tensor::from_array(([1usize], vec![t as i64]))?,
-            "prompt_index" => Tensor::from_array(([1usize], vec![prompt]))?,
-        ])?;
-        let (shape, data) = enc_out["encoded"].try_extract_tensor::<f32>()?;
-        let mut frames = shape[1] as usize;
-        let (_, enc_len) = enc_out["encoded_length"].try_extract_tensor::<i64>()?;
-        frames = frames.min(enc_len[0] as usize);
-        let encoded: Vec<f32> = data[..frames * ENC_DIM].to_vec();
-        drop(enc_out);
+        let (encoded, frames, t_mel) = self.encode(audio, mixed_english)?;
         let t_enc = t_start.elapsed();
 
         let short = audio.len() < 2 * SAMPLE_RATE as usize;
@@ -270,6 +302,32 @@ impl OpenThaiAsr {
         }
         let quiet = if self.pause_frames > 0 { crate::segment::quiet_frames(audio, SAMPLE_RATE as usize) } else { Vec::new() };
         Ok(self.detokenize(&ids, &at, &quiet, vocabulary))
+    }
+
+    /// Log-mel features through the encoder: (encoded frames [frames * ENC_DIM], frames, time
+    /// the features took).
+    fn encode(&mut self, audio: &[f32], mixed_english: bool) -> Result<(Vec<f32>, usize, std::time::Duration)> {
+        let t_start = std::time::Instant::now();
+        let (feats, t) = log_mel(audio);
+        let t_mel = t_start.elapsed();
+        let prompt = if mixed_english { PROMPT_THAI_ENGLISH } else { PROMPT_THAI };
+        let enc_out = self.encoder.run(ort::inputs![
+            "audio_signal" => Tensor::from_array(([1usize, N_MELS, t], feats))?,
+            "length" => Tensor::from_array(([1usize], vec![t as i64]))?,
+            "prompt_index" => Tensor::from_array(([1usize], vec![prompt]))?,
+        ])?;
+        let (shape, data) = enc_out["encoded"].try_extract_tensor::<f32>()?;
+        let frames = (shape[1] as usize).min(enc_out["encoded_length"].try_extract_tensor::<i64>()?.1[0] as usize);
+        Ok((data[..frames * ENC_DIM].to_vec(), frames, t_mel))
+    }
+
+    /// For evaluation (`poodpim nbest`): every hypothesis the beam search ends with, best first,
+    /// as (text, score with hotword bonus, score of the model alone). Text as `transcribe` gives.
+    pub fn nbest(&mut self, audio: &[f32], vocabulary: &Hotwords) -> Result<Vec<(String, f32, f32)>> {
+        let (encoded, frames, _) = self.encode(audio, true)?;
+        let hyps = self.beam_search_all(&encoded, frames, self.beam, self.beam_blank_bias, vocabulary)?;
+        let quiet = if self.pause_frames > 0 { crate::segment::quiet_frames(audio, SAMPLE_RATE as usize) } else { Vec::new() };
+        Ok(hyps.into_iter().map(|h| (self.detokenize(&h.tokens, &h.frames, &quiet, vocabulary), h.score, h.plain)).collect())
     }
 
     fn greedy(&mut self, enc: &[f32], frames: usize, blank_bias: f32) -> Result<(Vec<usize>, Vec<u32>)> {
@@ -318,6 +376,11 @@ impl OpenThaiAsr {
     /// `BEAM_SYMBOLS_PER_FRAME` pieces in one 80 ms frame (fast speech needs more than one;
     /// with a single one, letters went missing), but only while it can still make the beam.
     fn beam_search(&mut self, enc: &[f32], frames: usize, beam: usize, blank_bias: f32, hw: &Hotwords) -> Result<(Vec<usize>, Vec<u32>)> {
+        Ok(self.beam_search_all(enc, frames, beam, blank_bias, hw)?.into_iter().next().map(|h| (h.tokens, h.frames)).unwrap_or_default())
+    }
+
+    /// Every hypothesis left at the end, best first (an unfinished hotword match doesn't count).
+    fn beam_search_all(&mut self, enc: &[f32], frames: usize, beam: usize, blank_bias: f32, hw: &Hotwords) -> Result<Vec<Hyp>> {
         const BEAM_SYMBOLS_PER_FRAME: usize = 3;
         let mut hyps = vec![Hyp {
             tokens: Vec::new(),
@@ -326,6 +389,7 @@ impl OpenThaiAsr {
             s1: vec![0.0; STATE_LEN],
             s2: vec![0.0; STATE_LEN],
             score: 0.0,
+            plain: 0.0,
             ctx: Default::default(),
         }];
         for t in 0..frames {
@@ -342,24 +406,25 @@ impl OpenThaiAsr {
                 for (h, emitted) in expanded {
                     if emitted { going_on.push(h) } else { ended.push(h) }
                 }
-                ended = merge_and_prune(ended, beam);
+                ended = merge_and_prune(ended, beam, self.reserve);
                 // Only pursue a longer emission if it could still beat the beam's last place.
+                // (or the reserve's last place, by plain score).
                 let floor = if ended.len() >= beam { ended[beam - 1].score } else { f32::NEG_INFINITY };
-                going_on.retain(|h| h.score > floor);
-                active = merge_and_prune(going_on, beam);
+                let plain_floor = nth_best_plain(&ended, self.reserve);
+                going_on.retain(|h| h.score > floor || h.plain > plain_floor);
+                active = merge_and_prune(going_on, beam, self.reserve);
                 if step + 1 == BEAM_SYMBOLS_PER_FRAME {
                     ended.append(&mut active); // out of symbols: move on without a blank
                 }
             }
-            hyps = merge_and_prune(ended, beam);
+            hyps = merge_and_prune(ended, beam, self.reserve);
         }
         // An unfinished hotword match doesn't count.
-        let best = hyps
-            .into_iter()
-            .max_by(|a, b| (a.score - hw.pending(a.ctx)).total_cmp(&(b.score - hw.pending(b.ctx))))
-            .map(|h| (h.tokens, h.frames))
-            .unwrap_or_default();
-        Ok(best)
+        for h in &mut hyps {
+            h.score -= hw.pending(h.ctx);
+        }
+        hyps.sort_by(|a, b| b.score.total_cmp(&a.score));
+        Ok(hyps)
     }
 
     /// One decoder call for all `hyps` on `frame`: for each, the blank extension (emitted =
@@ -409,6 +474,7 @@ impl OpenThaiAsr {
             // out; the same preference for emitting is given as a bonus per emitted piece.
             let mut stay = h.clone();
             stay.score += logits[self.blank] - lse;
+            stay.plain += logits[self.blank] - lse;
             out.push((stay, false));
             let mut top: Vec<(usize, f32)> = Vec::with_capacity(beam + 1);
             for (k, &v) in logits.iter().enumerate() {
@@ -425,8 +491,9 @@ impl OpenThaiAsr {
                 tokens.push(k);
                 let mut frames = h.frames.clone();
                 frames.push(t);
+                let plain = h.plain + v - lse - blank_bias;
                 let score = h.score + v - lse - blank_bias + delta;
-                out.push((Hyp { tokens, frames, last: k as i32, s1: n1.clone(), s2: n2.clone(), score, ctx }, true));
+                out.push((Hyp { tokens, frames, last: k as i32, s1: n1.clone(), s2: n2.clone(), score, plain, ctx }, true));
             }
         }
         Ok(out)
@@ -460,6 +527,29 @@ impl OpenThaiAsr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hyp(tokens: &[usize], score: f32, plain: f32) -> Hyp {
+        Hyp { tokens: tokens.to_vec(), frames: vec![0; tokens.len()], last: 0, s1: Vec::new(), s2: Vec::new(), score, plain, ctx: Default::default() }
+    }
+
+    #[test]
+    fn the_reserve_keeps_the_best_reading_without_hotwords() {
+        // Three hypotheses inflated by unfinished hotword matches, and the model's own best.
+        let hyps = || vec![hyp(&[1], -1.0, -9.0), hyp(&[2], -2.0, -9.0), hyp(&[3], -3.0, -9.0), hyp(&[4], -4.0, -2.0)];
+        let ids = |v: Vec<Hyp>| v.into_iter().map(|h| h.tokens[0]).collect::<Vec<_>>();
+        assert_eq!(ids(merge_and_prune(hyps(), 2, 0)), [1, 2]);
+        assert_eq!(ids(merge_and_prune(hyps(), 2, 1)), [1, 2, 4]);
+        // The model's best already in the beam: nothing added.
+        let plain_best_first = vec![hyp(&[1], -1.0, -1.0), hyp(&[2], -2.0, -9.0), hyp(&[3], -3.0, -3.0)];
+        assert_eq!(ids(merge_and_prune(plain_best_first, 2, 1)), [1, 2]);
+    }
+
+    #[test]
+    fn same_text_is_merged_before_pruning() {
+        let v = merge_and_prune(vec![hyp(&[1], -1.0, -1.0), hyp(&[1], -1.0, -1.0), hyp(&[2], -1.5, -1.5)], 1, 0);
+        assert_eq!(v.len(), 1);
+        assert!((v[0].score - (-1.0 + 2f32.ln())).abs() < 1e-5 && (v[0].plain - v[0].score).abs() < 1e-5);
+    }
 
     #[test]
     fn pauses_become_spaces_but_not_before_particles() {
