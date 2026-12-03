@@ -74,6 +74,7 @@ fn main() -> Result<()> {
         Some("transcribe") => transcribe(&args[1..]),
         Some("postprocess") => postprocess(&args[1..]),
         Some("nbest") => nbest(&args[1..]),
+        Some("batch") => batch(),
         Some("download") if args.get(1).map(String::as_str) == Some("--check") => {
             for (f, size) in model::remote_sizes()? {
                 out!("{f}\t{:.1} MB", size as f64 / 1e6);
@@ -187,6 +188,31 @@ fn nbest(args: &[String]) -> Result<()> {
             .map(|(t, score, plain)| serde_json::json!({"text": poodpim::corrections::finish(&t, &fixes, true), "score": score, "plain": plain}))
             .collect();
         out!("{}", serde_json::json!({"file": a, "hyps": hyps}));
+    }
+    Ok(())
+}
+
+/// For benchmarks where every file has its own vocabulary (wayu-ai/thai-contextasr-bench): one JSON object
+/// per line on stdin, {"id", "audio": path, "vocab": [terms] or null}; one line out per line
+/// in, {"id", "text"}. Each file is decoded whole, as the app decodes one part (Thai +
+/// English, digits on, no corrections). The model is loaded once. Not in the help.
+fn batch() -> Result<()> {
+    use std::io::BufRead;
+    let mut asr = asr::OpenThaiAsr::load(&model::model_dir())?;
+    for line in std::io::stdin().lock().lines() {
+        let job: serde_json::Value = serde_json::from_str(&line?)?;
+        let id = job["id"].clone();
+        let terms: Vec<&str> = job["vocab"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+        let vocabulary = poodpim::hotwords::Hotwords::new(&terms.join("\n"));
+        let path = job["audio"].as_str().ok_or_else(|| anyhow!("no audio in {job}"))?;
+        let text = match audio::load_audio(std::path::Path::new(path)) {
+            Ok(loaded) => poodpim::corrections::finish(&asr.transcribe(&loaded.audio, true, &vocabulary)?, &Default::default(), true),
+            Err(e) => {
+                eprintln!("{path}: {e:#}");
+                String::new()
+            }
+        };
+        out!("{}", serde_json::json!({"id": id, "text": text}));
     }
     Ok(())
 }
