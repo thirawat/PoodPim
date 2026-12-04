@@ -132,7 +132,7 @@ pub fn flags(text: &str, alternatives: &[String]) -> Vec<Flag> {
     let mut unsure = vec![false; n];
     for (alt, al) in &aligned {
         for i in 0..n {
-            if al.sub[i].as_ref().is_none_or(|r| alt[r.clone()] != text[tu[i].clone()]) {
+            if al.sub[i].as_ref().is_none_or(|r| !alt[r.clone()].eq_ignore_ascii_case(&text[tu[i].clone()])) {
                 unsure[i] = true;
             }
             if al.gap[i].is_some() {
@@ -180,7 +180,7 @@ pub fn flags(text: &str, alternatives: &[String]) -> Vec<Flag> {
                     continue; // the reading drops this stretch: nothing to offer
                 };
                 let o = alt[lo..hi].trim();
-                if !o.is_empty() && o != here && !options.iter().any(|x| x == o) && options.len() < MAX_OPTIONS {
+                if !o.is_empty() && !o.eq_ignore_ascii_case(here) && !options.iter().any(|x| x.eq_ignore_ascii_case(o)) && options.len() < MAX_OPTIONS {
                     options.push(o.to_string());
                 }
             }
@@ -275,6 +275,15 @@ mod tests {
     fn units_end_a_latin_word_before_trailing_punctuation() {
         let s = "node.js, C++ ok.";
         assert_eq!(texts(s, &units(s)), ["node.js", ",", " ", "C++", " ", "ok", "."]);
+    }
+
+    #[test]
+    fn flags_ignore_ascii_case_differences() {
+        assert!(flags("ใช้ Ironman ได้", &["ใช้ ironman ได้".to_string()]).is_empty());
+        let f = flags("ใช้ X ได้", &["ใช้ Docker ได้".to_string(), "ใช้ docker ได้".to_string()]);
+        assert_eq!(f.len(), 1);
+        assert_eq!(&"ใช้ X ได้"[f[0].range.clone()], "X");
+        assert_eq!(f[0].options, ["Docker"]);
     }
 
     #[test]
