@@ -293,11 +293,17 @@ impl OpenThaiAsr {
     /// Speech (16 kHz mono) to text. With `mixed_english` and a non-empty `vocabulary`, beam
     /// search favours the vocabulary's words; otherwise greedy decoding.
     pub fn transcribe(&mut self, audio: &[f32], mixed_english: bool, vocabulary: &Hotwords) -> Result<String> {
-        Ok(self.transcribe_readings(audio, mixed_english, vocabulary)?.text)
+        Ok(self.decode(audio, mixed_english, vocabulary, false)?.text)
     }
 
     /// As `transcribe`, with the other readings beam search leaves (none for greedy decoding).
     pub fn transcribe_readings(&mut self, audio: &[f32], mixed_english: bool, vocabulary: &Hotwords) -> Result<Readings> {
+        self.decode(audio, mixed_english, vocabulary, true)
+    }
+
+    /// `transcribe_readings`, but alternatives only `with_alternatives` (they cost an extra
+    /// greedy pass, wasted where only the text is wanted).
+    fn decode(&mut self, audio: &[f32], mixed_english: bool, vocabulary: &Hotwords, with_alternatives: bool) -> Result<Readings> {
         if audio.len() < (SAMPLE_RATE as usize) / 5 {
             return Ok(Readings::default());
         }
@@ -309,7 +315,7 @@ impl OpenThaiAsr {
         let quiet = if self.pause_frames > 0 { crate::segment::quiet_frames(audio, SAMPLE_RATE as usize) } else { Vec::new() };
         let (ids, at, alternatives) = if self.beam > 0 && !short && mixed_english && !vocabulary.is_empty() {
             let hyps = self.beam_search_all(&encoded, frames, self.beam, self.beam_blank_bias, vocabulary)?;
-            let alternatives = self.alternatives(&hyps, &encoded, frames, &quiet, vocabulary)?;
+            let alternatives = if with_alternatives { self.alternatives(&hyps, &encoded, frames, &quiet, vocabulary)? } else { Vec::new() };
             let (ids, at) = hyps.into_iter().next().map(|h| (h.tokens, h.frames)).unwrap_or_default();
             (ids, at, alternatives)
         } else {
