@@ -163,6 +163,20 @@ fn tidy_spaces(text: &str) -> String {
         .join("\n")
 }
 
+/// Whether `heard = wanted` can be saved as a correction without harm. Thai text is matched
+/// as a plain substring, so a short Thai `heard` ("ย") would change it everywhere; Latin
+/// text is matched as whole words. "," and "=" would break the line's format.
+pub fn safe_to_remember(heard: &str, wanted: &str) -> bool {
+    let (heard, wanted) = (heard.trim(), wanted.trim());
+    if heard.is_empty() || wanted.is_empty() || heard.contains([',', '=', '\n']) || wanted.contains(['=', '\n']) {
+        return false;
+    }
+    if heard.chars().any(|c| c.is_ascii_alphabetic()) {
+        return true;
+    }
+    crate::glow::units(heard).iter().filter(|&r| !heard[r.clone()].trim().is_empty()).count() >= 3
+}
+
 /// Appends `heard = wanted` to the user's corrections file (menu → Add correction…).
 pub fn add_to_user_file(heard: &str, wanted: &str) -> std::io::Result<()> {
     use std::io::Write;
@@ -179,6 +193,17 @@ pub fn add_to_user_file(heard: &str, wanted: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_specific_picks_are_safe_to_remember() {
+        assert!(!safe_to_remember("ย", "น"), "one Thai letter would change it everywhere");
+        assert!(safe_to_remember("ดีพลอย", "deploy"));
+        assert!(!safe_to_remember("1,500", "1500"), "a comma separates heard forms");
+        assert!(!safe_to_remember("a=b", "c"));
+        assert!(safe_to_remember("Spiderman", "Spider-Man"), "Latin words match whole words only");
+        assert!(!safe_to_remember("นะ", "น่ะ"));
+        assert!(!safe_to_remember(" ", "x"));
+    }
 
     #[test]
     fn new_lines_and_deleted_words() {

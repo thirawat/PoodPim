@@ -1327,8 +1327,8 @@ impl App {
         });
     }
 
-    /// A Recent pick: copy the transcript with the option in place, then ask whether to
-    /// remember it (a correction, and the term in My vocabulary if it has Latin letters).
+    /// A Recent pick: copy the transcript with the option in place, then, if it is safe to
+    /// save, ask whether to remember it (a correction, and the term in My vocabulary if it has Latin letters).
     fn pick_fix(&mut self, ri: usize, fi: usize, oi: usize) {
         let Some(r) = self.recent.get(ri) else { return };
         let Some(f) = r.flags.get(fi) else { return };
@@ -1343,7 +1343,8 @@ impl App {
                 return;
             }
         }
-        if self.dialog_open {
+        // Too short or ambiguous to save (it would change text everywhere): only copied.
+        if self.dialog_open || !corrections::safe_to_remember(&heard, &option) {
             return;
         }
         self.dialog_open = true;
