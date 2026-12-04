@@ -110,7 +110,8 @@ pub struct Flag {
     pub options: Vec<String>,
 }
 
-/// Where `alternatives` disagree with `text`, merged into stretches, with what they say there.
+/// Where `alternatives` disagree with `text`, merged into stretches, with what they say there
+/// (tidied by `refine`).
 pub fn flags(text: &str, alternatives: &[String]) -> Vec<Flag> {
     let tu = units(text);
     let n = tu.len();
@@ -164,8 +165,7 @@ pub fn flags(text: &str, alternatives: &[String]) -> Vec<Flag> {
         }
         if s < t {
             let range = tu[s].start..tu[t - 1].end;
-            let here = &text[range.clone()];
-            let mut options: Vec<String> = Vec::new();
+            let mut raw: Vec<&str> = Vec::new();
             for (alt, al) in &aligned {
                 let mut pieces: Vec<Range<usize>> = Vec::new();
                 for k in s..t {
@@ -179,18 +179,92 @@ pub fn flags(text: &str, alternatives: &[String]) -> Vec<Flag> {
                 let (Some(lo), Some(hi)) = (pieces.iter().map(|r| r.start).min(), pieces.iter().map(|r| r.end).max()) else {
                     continue; // the reading drops this stretch: nothing to offer
                 };
-                let o = alt[lo..hi].trim();
-                if !o.is_empty() && !o.eq_ignore_ascii_case(here) && !options.iter().any(|x| x.eq_ignore_ascii_case(o)) && options.len() < MAX_OPTIONS {
-                    options.push(o.to_string());
-                }
+                raw.push(&alt[lo..hi]);
             }
-            if !options.is_empty() {
-                out.push(Flag { range, options });
+            if let Some((within, refined)) = refine(&text[range.clone()], &raw) {
+                let range = range.start + within.start..range.start + within.end;
+                let here = &text[range.clone()];
+                let mut options: Vec<String> = Vec::new();
+                for o in refined {
+                    if !o.eq_ignore_ascii_case(here) && !options.iter().any(|x| x.eq_ignore_ascii_case(o)) && options.len() < MAX_OPTIONS {
+                        options.push(o.to_string());
+                    }
+                }
+                if !options.is_empty() {
+                    out.push(Flag { range, options });
+                }
             }
         }
         i = e;
     }
     out
+}
+
+fn is_thai(c: char) -> bool {
+    ('\u{0E00}'..='\u{0E7F}').contains(&c)
+}
+
+fn has_latin(s: &str) -> bool {
+    s.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// Units of `s` that are not whitespace.
+fn solid_units(s: &str) -> usize {
+    units(s).into_iter().filter(|r| !s[r.clone()].trim().is_empty()).count()
+}
+
+/// The stretch `span` and what the readings say there (`raw`, in reading order), tidied: the
+/// part of `span` still in doubt (a byte range in it) and the options for it, or None if
+/// nothing is. Options may still repeat or equal the text: `flags` sees to that.
+fn refine<'a>(span: &str, raw: &[&'a str]) -> Option<(Range<usize>, Vec<&'a str>)> {
+    // Punctuation at the edges of a reading is not a word anyone said ("! ตอ" is "ตอ").
+    let keep = |c: char| c.is_alphanumeric() || is_thai(c) || c == '+' || c == '#';
+    let opts: Vec<&'a str> = raw.iter().map(|&o| o.trim_matches(|c: char| !keep(c))).filter(|o| !o.is_empty()).collect();
+    if opts.is_empty() {
+        return None;
+    }
+    // Units the text and every option have at the same end are not in doubt.
+    let su = units(span);
+    let ou: Vec<Vec<Range<usize>>> = opts.iter().map(|o| units(o)).collect();
+    let shortest = ou.iter().map(Vec::len).min().unwrap_or(0).min(su.len());
+    // Unit j from the start (from the end if `back`) is the same in the text and every option.
+    let shared = |j: usize, back: bool| {
+        let at = |u: &[Range<usize>]| if back { u[u.len() - 1 - j].clone() } else { u[j].clone() };
+        opts.iter().zip(&ou).all(|(o, u)| o[at(u)] == span[at(&su)])
+    };
+    let lead = (0..shortest).take_while(|&j| shared(j, false)).count();
+    let trail = (0..shortest - lead).take_while(|&j| shared(j, true)).count();
+    let blank = |j: usize| span[su[j].clone()].trim().is_empty();
+    let (mut a, mut b) = (lead, su.len() - trail);
+    while a < b && blank(a) {
+        a += 1;
+    }
+    while b > a && blank(b - 1) {
+        b -= 1;
+    }
+    if a == b {
+        return None;
+    }
+    let within = su[a].start..su[b - 1].end;
+    let here = &span[within.clone()];
+    let mut opts: Vec<&'a str> = opts
+        .iter()
+        .zip(&ou)
+        .filter_map(|(&o, u)| {
+            let (x, y) = (lead, u.len() - trail);
+            let o = if x < y { o[u[x].start..u[y - 1].end].trim() } else { "" };
+            (!o.is_empty()).then_some(o)
+        })
+        .collect();
+    // English typed in Latin letters is not wrong for sounding like a Thai spelling of it.
+    if has_latin(here) && !here.chars().any(is_thai) {
+        opts.retain(|o| has_latin(o));
+    }
+    // One Thai letter against one-letter readings: a scrap of a word, not a word in doubt.
+    if solid_units(here) == 1 && !has_latin(here) && opts.iter().all(|o| solid_units(o) <= 1) {
+        return None;
+    }
+    Some((within, opts))
 }
 
 /// Where `needle` is in `hay`, if it is there exactly once (overlapping copies count).
@@ -382,19 +456,90 @@ mod tests {
 
     #[test]
     fn options_are_distinct_not_empty_and_at_most_three() {
+        // Options of two letters: a one-letter flag with one-letter options is a scrap.
         let text = "ใช้ ก ได้";
-        let f = flags(text, &alts(&["ใช้ ข ได้", "ใช้ ข ได้", "ใช้ ค ได้", "ใช้ ง ได้", "ใช้ จ ได้", "ใช้  ได้"]));
+        let f = flags(text, &alts(&["ใช้ ขา ได้", "ใช้ ขา ได้", "ใช้ คา ได้", "ใช้ งา ได้", "ใช้ จา ได้", "ใช้  ได้"]));
         assert_eq!(f.len(), 1);
-        assert_eq!(f[0].options, ["ข", "ค", "ง"]);
+        assert_eq!(f[0].options, ["ขา", "คา", "งา"]);
     }
 
     #[test]
     fn an_insertion_before_a_space_flags_the_word_before() {
+        // "ง" keeps "ก" from being an edge every reading shares.
         let text = "ก ข";
-        let f = flags(text, &alts(&["กค ข"]));
+        let f = flags(text, &alts(&["กค ข", "ง ข"]));
         assert_eq!(f.len(), 1);
         assert_eq!(&text[f[0].range.clone()], "ก");
-        assert_eq!(f[0].options, ["กค"]);
+        assert_eq!(f[0].options, ["กค", "ง"]);
+    }
+
+    /// Each flag of `text` as (its text, its options).
+    fn shown(text: &str, readings: &[&str]) -> Vec<(String, Vec<String>)> {
+        flags(text, &alts(readings)).into_iter().map(|f| (text[f.range].to_string(), f.options)).collect()
+    }
+
+    fn flag(word: &str, options: &[&str]) -> (String, Vec<String>) {
+        (word.to_string(), alts(options))
+    }
+
+    #[test]
+    fn punctuation_at_the_edges_of_an_option_is_trimmed() {
+        // Raw: ⟨ดู⟩ → ["ดูอ !"]
+        assert_eq!(shown("ดู นะ", &["ดูอ ! นะ", "คู นะ"]), [flag("ดู", &["ดูอ", "คู"])]);
+        assert_eq!(shown("ใช้ X ได้", &["ใช้ «C++» ได้"]), [flag("X", &["C++"])]);
+    }
+
+    #[test]
+    fn units_every_reading_shares_at_the_edges_are_not_flagged() {
+        // Raw: ⟨ฮอตฟิกด่⟩ → ['hotfix ด่', 'ฮอตฟิกซ์ด่']
+        assert_eq!(shown("ฮอตฟิกด่", &["hotfix ด่", "ฮอตฟิกซ์ด่"]), [flag("ฮอตฟิก", &["hotfix", "ฮอตฟิกซ์"])]);
+        // Raw: ⟨บ⟩ → ['บครู'] and ⟨เ⟩ → ['ดาดาเ']: nothing is left once the shared letter goes.
+        assert!(shown("ขอบ ใจ", &["ขอบครู ใจ"]).is_empty());
+        assert!(shown("ไปเลย", &["ไปดาดาเลย"]).is_empty());
+        // Raw: ⟨ตอ⟩ → ['ต', '! ตอ']: "ต" is shared once "!" goes; what is left is "อ" or the same "อ".
+        assert!(shown("ตอ นะ", &["ต นะ", "! ตอ นะ"]).is_empty());
+    }
+
+    #[test]
+    fn the_range_shrinks_with_the_shared_edges() {
+        let text = "ไป ฮอตฟิกด่ เลย";
+        let f = flags(text, &alts(&["ไป hotfix ด่ เลย", "ไป ฮอตฟิกซ์ด่ เลย"]));
+        assert_eq!(f.len(), 1);
+        assert_eq!(&text[f[0].range.clone()], "ฮอตฟิก");
+        assert_eq!(f[0].options, ["hotfix", "ฮอตฟิกซ์"]);
+        assert_eq!(apply(text, &f[0], &f[0].options[1]), "ไป ฮอตฟิกซ์ด่ เลย");
+        // An option is trimmed: the space the reading had before the shared "ด่" is not kept.
+        assert_eq!(apply(text, &f[0], &f[0].options[0]), "ไป hotfixด่ เลย");
+    }
+
+    #[test]
+    fn a_thai_spelling_of_typed_english_is_not_offered() {
+        // Raw: ⟨ย review poliques⟩ → ['ยรีวิวภูริเคว', 'ยรีวิวภูลลีค'] and ⟨ด branch⟩ → ['ดบาน']
+        assert!(shown("ย review poliques", &["ยรีวิวภูริเคว", "ยรีวิวภูลลีค"]).is_empty());
+        assert!(shown("ด branch", &["ดบาน"]).is_empty());
+        // Raw: ⟨sprint⟩ → ['สปิ'], ⟨model⟩ → ['โมเด'], ⟨owner⟩ → ['โอนเนอ']
+        assert!(shown("ใน sprint นี้", &["ใน สปิ นี้"]).is_empty());
+        assert!(shown("ใช้ model นี้", &["ใช้ โมเด นี้"]).is_empty());
+        assert!(shown("ถาม owner ก่อน", &["ถาม โอนเนอ ก่อน"]).is_empty());
+        // Raw: ⟨AdiVS⟩ → ['Adiview', 'AdiV', 'ดีวิวเอส']
+        assert_eq!(shown("ดู AdiVS ก่อน", &["ดู Adiview ก่อน", "ดู AdiV ก่อน", "ดู ดีวิวเอส ก่อน"]), [flag("AdiVS", &["Adiview", "AdiV"])]);
+    }
+
+    #[test]
+    fn a_one_letter_scrap_with_one_letter_options_is_not_flagged() {
+        assert!(shown("ใช้ ก ได้", &["ใช้ ข ได้", "ใช้ ค ได้"]).is_empty());
+        // Raw: ⟨ะ⟩ → ['ดา']: the option is two units, so it stays.
+        assert_eq!(shown("จะไป", &["จดาไป"]), [flag("ะ", &["ดา"])]);
+    }
+
+    #[test]
+    fn good_flags_stay_as_they_are() {
+        assert_eq!(shown("ลอง รีพลอย ก่อน", &["ลอง repoint ก่อน"]), [flag("รีพลอย", &["repoint"])]);
+        assert_eq!(shown("ทำ COVID ก่อน", &["ทำ CICD ก่อน"]), [flag("COVID", &["CICD"])]);
+        assert_eq!(
+            shown("ดู บาล้าน ก่อน", &["ดู balance ก่อน", "ดู บาร้าน ก่อน", "ดู บารัน ก่อน"]),
+            [flag("บาล้าน", &["balance", "บาร้าน", "บารัน"])]
+        );
     }
 
     #[test]
@@ -415,7 +560,7 @@ mod tests {
     #[test]
     fn place_drops_a_flag_whose_text_changed() {
         let part = "ราคา ห้าร้อย บาท";
-        let f = flags(part, &alts(&["ราคา ห้าร้อน บาท"]));
+        let f = flags(part, &alts(&["ราคา ห้าแสน บาท"]));
         assert_eq!(f.len(), 1);
         // Finishing the joined text turned the number into digits: the flag can't be placed.
         assert!(place("ราคา 500 บาท", &[(part.to_string(), f)]).is_empty());
