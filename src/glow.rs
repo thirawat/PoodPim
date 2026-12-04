@@ -50,7 +50,6 @@ pub fn units(s: &str) -> Vec<Range<usize>> {
 
 /// How `b` lines up with `a`, unit by unit (Levenshtein over units, ties as in asr-eval's
 /// magi.py: same/substitute, then delete, then insert).
-#[cfg_attr(not(test), allow(dead_code))]
 struct Alignment {
     /// For each unit of `a`: the unit of `b` aligned to it, or None if `b` drops it.
     sub: Vec<Option<Range<usize>>>,
@@ -59,7 +58,6 @@ struct Alignment {
     gap: Vec<Option<Range<usize>>>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn align(a: &str, au: &[Range<usize>], b: &str, bu: &[Range<usize>]) -> Alignment {
     let (n, m) = (au.len(), bu.len());
     let same = |i: usize, j: usize| a[au[i].clone()] == b[bu[j].clone()];
@@ -95,6 +93,168 @@ fn align(a: &str, au: &[Range<usize>], b: &str, bu: &[Range<usize>]) -> Alignmen
         }
     }
     Alignment { sub, gap }
+}
+
+/// Other readings a flag offers at most.
+pub const MAX_OPTIONS: usize = 3;
+/// Units of context around a flag: to find it again (`place`) and to show it (`snippets`).
+const CONTEXT: usize = 6;
+
+/// A stretch of text that other readings disagree on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flag {
+    /// Byte range in the text the flag belongs to.
+    pub range: Range<usize>,
+    /// What other readings say there, best reading first: distinct, never empty or equal to
+    /// the text there.
+    pub options: Vec<String>,
+}
+
+/// Where `alternatives` disagree with `text`, merged into stretches, with what they say there.
+pub fn flags(text: &str, alternatives: &[String]) -> Vec<Flag> {
+    let tu = units(text);
+    let n = tu.len();
+    let aligned: Vec<(&str, Alignment)> = alternatives
+        .iter()
+        .filter(|a| a.as_str() != text)
+        .map(|a| {
+            let au = units(a);
+            (a.as_str(), align(text, &tu, a, &au))
+        })
+        .collect();
+    if n == 0 || aligned.is_empty() {
+        return Vec::new();
+    }
+    let space = |i: usize| text[tu[i].clone()].trim().is_empty();
+    // A unit is unsure if a reading has something else there, or inserts next to it: an
+    // insertion belongs to the unit after it, or to the one before if that one is a space
+    // or the text ends there.
+    let mut unsure = vec![false; n];
+    for (alt, al) in &aligned {
+        for i in 0..n {
+            if al.sub[i].as_ref().is_none_or(|r| alt[r.clone()] != text[tu[i].clone()]) {
+                unsure[i] = true;
+            }
+            if al.gap[i].is_some() {
+                unsure[if i > 0 && space(i) { i - 1 } else { i }] = true;
+            }
+        }
+        if al.gap[n].is_some() {
+            unsure[n - 1] = true;
+        }
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < n {
+        if !unsure[i] {
+            i += 1;
+            continue;
+        }
+        let mut e = i;
+        while e < n && unsure[e] {
+            e += 1;
+        }
+        // Trim whitespace units at both ends: a stretch is never only a space.
+        let (mut s, mut t) = (i, e);
+        while s < t && space(s) {
+            s += 1;
+        }
+        while t > s && space(t - 1) {
+            t -= 1;
+        }
+        if s < t {
+            let range = tu[s].start..tu[t - 1].end;
+            let here = &text[range.clone()];
+            let mut options: Vec<String> = Vec::new();
+            for (alt, al) in &aligned {
+                let mut pieces: Vec<Range<usize>> = Vec::new();
+                for k in s..t {
+                    pieces.extend(al.gap[k].clone());
+                    pieces.extend(al.sub[k].clone());
+                }
+                // An insertion right after the stretch, before a space or at the end, is its too.
+                if t == n || space(t) {
+                    pieces.extend(al.gap[t].clone());
+                }
+                let (Some(lo), Some(hi)) = (pieces.iter().map(|r| r.start).min(), pieces.iter().map(|r| r.end).max()) else {
+                    continue; // the reading drops this stretch: nothing to offer
+                };
+                let o = alt[lo..hi].trim();
+                if !o.is_empty() && o != here && !options.iter().any(|x| x == o) && options.len() < MAX_OPTIONS {
+                    options.push(o.to_string());
+                }
+            }
+            if !options.is_empty() {
+                out.push(Flag { range, options });
+            }
+        }
+        i = e;
+    }
+    out
+}
+
+/// Flags computed on each part (its text after corrections, its flags), placed in `final_text`,
+/// the transcript the parts were joined into. A part found whole keeps its flags as they are.
+/// Otherwise each flag is looked for by its text with up to CONTEXT units on each side, and
+/// kept only if that is found exactly once after the previous part. A flag whose text changed
+/// is dropped: none is better than one in the wrong place.
+pub fn place(final_text: &str, parts: &[(String, Vec<Flag>)]) -> Vec<Flag> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    for (part, part_flags) in parts {
+        if let Some(p) = final_text[from..].find(part.as_str()).map(|p| p + from) {
+            out.extend(part_flags.iter().map(|f| Flag { range: f.range.start + p..f.range.end + p, options: f.options.clone() }));
+            from = p + part.len();
+            continue;
+        }
+        let u = units(part);
+        for f in part_flags {
+            let first = u.iter().position(|r| r.start == f.range.start).unwrap_or(0);
+            let last = u.iter().position(|r| r.end == f.range.end).unwrap_or(u.len().saturating_sub(1));
+            let lo = u[first.saturating_sub(CONTEXT)].start;
+            let hi = u[(last + CONTEXT).min(u.len() - 1)].end;
+            let needle = &part[lo..hi];
+            let rest = &final_text[from..];
+            let mut hits = rest.match_indices(needle).map(|(k, _)| k + from);
+            if let (Some(k), None) = (hits.next(), hits.next()) {
+                let start = k + (f.range.start - lo);
+                out.push(Flag { range: start..start + f.range.len(), options: f.options.clone() });
+                from = start + f.range.len();
+            }
+        }
+    }
+    out
+}
+
+/// A flagged word with a little text around it, for the pill.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snippet {
+    pub before: String,
+    pub word: String,
+    pub after: String,
+}
+
+/// The first `max` flags of `text` with up to CONTEXT units on each side, "…" where cut.
+pub fn snippets(text: &str, flags: &[Flag], max: usize) -> Vec<Snippet> {
+    let u = units(text);
+    flags
+        .iter()
+        .take(max)
+        .filter_map(|f| {
+            let first = u.iter().position(|r| r.start == f.range.start)?;
+            let last = u.iter().position(|r| r.end == f.range.end)?;
+            let lo = first.saturating_sub(CONTEXT);
+            let hi = (last + CONTEXT).min(u.len() - 1);
+            let before = format!("{}{}", if lo > 0 { "…" } else { "" }, &text[u[lo].start..f.range.start]);
+            let after = format!("{}{}", &text[f.range.end..u[hi].end], if hi + 1 < u.len() { "…" } else { "" });
+            Some(Snippet { before, word: text[f.range.clone()].to_string(), after })
+        })
+        .collect()
+}
+
+/// `text` with the flagged stretch replaced by `option`.
+pub fn apply(text: &str, flag: &Flag, option: &str) -> String {
+    format!("{}{}{}", &text[..flag.range.start], option, &text[flag.range.end..])
 }
 
 #[cfg(test)]
@@ -150,5 +310,92 @@ mod tests {
         let al = align(a, &u, a, &u);
         assert!(al.gap.iter().all(Option::is_none));
         assert!(al.sub.iter().zip(&u).all(|(s, r)| s.as_ref() == Some(r)));
+    }
+
+    fn alts(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn equal_readings_flag_nothing() {
+        assert!(flags("ลองดูก่อน", &alts(&["ลองดูก่อน", "ลองดูก่อน"])).is_empty());
+        assert!(flags("ลองดูก่อน", &[]).is_empty());
+    }
+
+    #[test]
+    fn a_different_word_is_flagged_with_the_other_reading() {
+        let text = "ลอง ดีพลอย ขึ้น prod";
+        let f = flags(text, &alts(&["ลอง deploy ขึ้น prod", "ลอง ดีพลอย ขึ้น prod"]));
+        assert_eq!(f.len(), 1);
+        assert_eq!(&text[f[0].range.clone()], "ดีพลอย");
+        assert_eq!(f[0].options, ["deploy"]);
+    }
+
+    #[test]
+    fn a_rewritten_word_is_one_flag() {
+        let text = "เขียนโค้ด";
+        let f = flags(text, &alts(&["เขียน code"]));
+        assert_eq!(f.len(), 1);
+        assert_eq!(&text[f[0].range.clone()], "โค้ด");
+        assert_eq!(f[0].options, ["code"]);
+    }
+
+    #[test]
+    fn options_are_distinct_not_empty_and_at_most_three() {
+        let text = "ใช้ ก ได้";
+        let f = flags(text, &alts(&["ใช้ ข ได้", "ใช้ ข ได้", "ใช้ ค ได้", "ใช้ ง ได้", "ใช้ จ ได้", "ใช้  ได้"]));
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].options, ["ข", "ค", "ง"]);
+    }
+
+    #[test]
+    fn an_insertion_before_a_space_flags_the_word_before() {
+        let text = "ก ข";
+        let f = flags(text, &alts(&["กค ข"]));
+        assert_eq!(f.len(), 1);
+        assert_eq!(&text[f[0].range.clone()], "ก");
+        assert_eq!(f[0].options, ["กค"]);
+    }
+
+    #[test]
+    fn whitespace_alone_is_never_flagged() {
+        assert!(flags("ก ข", &alts(&["ก  ข"])).is_empty());
+    }
+
+    #[test]
+    fn place_finds_flags_in_the_final_text() {
+        let part = "ลอง ดีพลอย ขึ้น prod";
+        let f = flags(part, &alts(&["ลอง deploy ขึ้น prod"]));
+        let fin = format!("สวัสดีครับ {part} เลย");
+        let placed = place(&fin, &[(part.to_string(), f)]);
+        assert_eq!(placed.len(), 1);
+        assert_eq!(&fin[placed[0].range.clone()], "ดีพลอย");
+    }
+
+    #[test]
+    fn place_drops_a_flag_whose_text_changed() {
+        let part = "ราคา ห้าร้อย บาท";
+        let f = flags(part, &alts(&["ราคา ห้าร้อน บาท"]));
+        assert_eq!(f.len(), 1);
+        // Finishing the joined text turned the number into digits: the flag can't be placed.
+        assert!(place("ราคา 500 บาท", &[(part.to_string(), f)]).is_empty());
+    }
+
+    #[test]
+    fn snippets_show_context_and_cut_with_ellipsis() {
+        let text = "วันนี้เราจะลอง ดีพลอย ขึ้น prod ก่อนเที่ยงนะครับ";
+        let f = flags(text, &alts(&["วันนี้เราจะลอง deploy ขึ้น prod ก่อนเที่ยงนะครับ"]));
+        let s = snippets(text, &f, 2);
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].word, "ดีพลอย");
+        assert!(s[0].before.starts_with('…') && s[0].after.ends_with('…'));
+        assert!(s[0].before.ends_with("ลอง "));
+    }
+
+    #[test]
+    fn apply_replaces_the_flagged_range() {
+        let text = "ลอง ดีพลอย ขึ้น prod";
+        let f = flags(text, &alts(&["ลอง deploy ขึ้น prod"]));
+        assert_eq!(apply(text, &f[0], "deploy"), "ลอง deploy ขึ้น prod");
     }
 }
