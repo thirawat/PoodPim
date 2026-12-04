@@ -60,6 +60,11 @@ pub struct Readings {
   - the best hypothesis by `plain` score,
   - beam #2 and beam #3,
   - one greedy decode of the same encoder frames, with the same blank bias as the greedy path.
+  The greedy decode rides along with the beam: while its pieces are a hypothesis the beam
+  is expanding on that frame, it takes the step's scores from the beam's call, and calls the
+  decoder itself only after it leaves the beam. It is not an extra row in the beam's call: the
+  int8 decoder quantizes the whole batch at once, so an extra row changes the typed text.
+  Measured on the 60 tech clips: +3.6% time per part (a separate greedy pass was +8.8%).
 - **Greedy path** (no vocabulary, Thai-only, or clips under 2 s): no alternatives. The beam
   isn't run, and running it only for flags would change the cost of the plain path.
 - `transcribe` becomes `transcribe_readings(..).map(|r| r.text)`. Its output must stay
