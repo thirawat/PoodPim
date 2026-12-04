@@ -1331,7 +1331,8 @@ impl App {
     }
 
     /// A Recent pick: copy the transcript with the option in place, then, if it is safe to
-    /// save, ask whether to remember it (a correction, and the term in My vocabulary if it has Latin letters).
+    /// save and no dictation is under way, ask whether to remember it (a correction, and the
+    /// term in My vocabulary if it has Latin letters).
     fn pick_fix(&mut self, ri: usize, fi: usize, oi: usize) {
         let Some(r) = self.recent.get(ri) else { return };
         let Some(f) = r.flags.get(fi) else { return };
@@ -1339,14 +1340,21 @@ impl App {
         let heard = r.text[f.range.clone()].to_string();
         let fixed = crate::glow::apply(&r.text, f, &option);
         self.glow_pill.clear(); // a later Delivered of the last dictation must not glow over this
-        match inserter::copy_text(&fixed) {
-            Ok(()) => self.overlay.set(Phase::FixCopied),
-            Err(e) => {
-                eprintln!("copy error: {e:#}");
-                self.overlay.set(Phase::Failed);
-                return;
-            }
+        let copied = inserter::copy_text(&fixed);
+        if let Err(e) = &copied {
+            eprintln!("copy error: {e:#}");
         }
+        // While recording or transcribing, the pill shows Listening / Working: left as it is,
+        // and no dialog over the dictation: only copied. The live typer may still put the
+        // clipboard it saved before its first part back over this copy when it ends.
+        if matches!(self.state, State::Recording | State::Transcribing) {
+            return;
+        }
+        if copied.is_err() {
+            self.overlay.set(Phase::Failed);
+            return;
+        }
+        self.overlay.set(Phase::FixCopied);
         // Too short or ambiguous to save (it would change text everywhere): only copied.
         if self.dialog_open || !corrections::safe_to_remember(&heard, &option) {
             return;
