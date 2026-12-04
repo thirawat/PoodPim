@@ -75,6 +75,7 @@ fn main() -> Result<()> {
         Some("postprocess") => postprocess(&args[1..]),
         Some("nbest") => nbest(&args[1..]),
         Some("batch") => batch(),
+        Some("glow") => glow(),
         Some("download") if args.get(1).map(String::as_str) == Some("--check") => {
             for (f, size) in model::remote_sizes()? {
                 out!("{f}\t{:.1} MB", size as f64 / 1e6);
@@ -213,6 +214,41 @@ fn batch() -> Result<()> {
             }
         };
         out!("{}", serde_json::json!({"id": id, "text": text}));
+    }
+    Ok(())
+}
+
+/// As `batch`, with where the text is unsure (crate::glow): one line per job,
+/// {"id", "text", "flags": [{"start", "end", "word", "options"}]} (byte offsets in text).
+/// For asr-eval's lab/glow_check.py. Not in the help.
+fn glow() -> Result<()> {
+    use std::io::BufRead;
+    let mut asr = asr::OpenThaiAsr::load(&model::model_dir())?;
+    let fixes = poodpim::corrections::Corrections::default();
+    let finish = |t: &str| poodpim::corrections::finish(t, &fixes, true);
+    for line in std::io::stdin().lock().lines() {
+        let job: serde_json::Value = serde_json::from_str(&line?)?;
+        let terms: Vec<&str> = job["vocab"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+        let vocabulary = poodpim::hotwords::Hotwords::new(&terms.join("\n"));
+        let path = job["audio"].as_str().ok_or_else(|| anyhow!("no audio in {job}"))?;
+        let (text, flags) = match audio::load_audio(std::path::Path::new(path)) {
+            Ok(loaded) => {
+                let r = asr.transcribe_readings(&loaded.audio, true, &vocabulary)?;
+                let text = finish(&r.text);
+                let alts: Vec<String> = r.alternatives.iter().map(|a| finish(a)).collect();
+                let flags = poodpim::glow::flags(&text, &alts);
+                (text, flags)
+            }
+            Err(e) => {
+                eprintln!("{path}: {e:#}");
+                (String::new(), Vec::new())
+            }
+        };
+        let flags: Vec<serde_json::Value> = flags
+            .iter()
+            .map(|f| serde_json::json!({"start": f.range.start, "end": f.range.end, "word": &text[f.range.clone()], "options": f.options}))
+            .collect();
+        out!("{}", serde_json::json!({"id": job["id"].clone(), "text": text, "flags": flags}));
     }
     Ok(())
 }
