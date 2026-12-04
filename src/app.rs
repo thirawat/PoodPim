@@ -235,7 +235,8 @@ struct App {
     /// The readings that came just before the next Part (see UserEvent::Readings).
     pending_readings: Option<(u64, String, Vec<String>)>,
     /// What the pill shows as unsure for the last transcript, kept to show again when a
-    /// Delivered event changes the pill's phase.
+    /// Delivered event changes the pill's phase. Cleared when the menu pastes or copies
+    /// something else (Recent, Paste last, a Recent fix): their Delivered must not glow.
     glow_pill: Vec<crate::glow::Snippet>,
     typed: Vec<String>,
     /// `live_preview`: the unfinished part as heard so far (which part, from 0; text; only its
@@ -579,6 +580,7 @@ pub fn run() -> Result<()> {
                     } else if let Some(k) = app.recent_ids.iter().position(|(p, f)| p == id || f == id) {
                         let text = app.recent[k].text.clone();
                         if app.recent_ids[k].0 == *id {
+                            app.glow_pill.clear(); // the glow follows only a dictation's own delivery
                             if let phase @ Phase::Copied { .. } = app.paste(text) {
                                 app.overlay.set(phase);
                             }
@@ -591,6 +593,7 @@ pub fn run() -> Result<()> {
                     } else if id == ui.transcribe_file.id() {
                         app.transcribe_file_clicked();
                     } else if id == ui.paste_last.id() {
+                        app.glow_pill.clear(); // the glow follows only a dictation's own delivery
                         if let phase @ Phase::Copied { .. } = app.paste(app.last_text.clone()) {
                             app.overlay.set(phase);
                         }
@@ -1335,6 +1338,7 @@ impl App {
         let Some(option) = f.options.get(oi).cloned() else { return };
         let heard = r.text[f.range.clone()].to_string();
         let fixed = crate::glow::apply(&r.text, f, &option);
+        self.glow_pill.clear(); // a later Delivered of the last dictation must not glow over this
         match inserter::copy_text(&fixed) {
             Ok(()) => self.overlay.set(Phase::FixCopied),
             Err(e) => {
