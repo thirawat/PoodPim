@@ -235,6 +235,9 @@ pub fn place(final_text: &str, parts: &[(String, Vec<Flag>)]) -> Vec<Flag> {
         };
         at_end = false;
         let u = units(part);
+        // Each flag is looked for from where the part may start (a flag's left context can
+        // reach into the flag before it); placed flags stay in order and don't overlap.
+        let mut end = from;
         for f in part_flags {
             let first = u.iter().position(|r| r.start == f.range.start).unwrap_or(0);
             let last = u.iter().position(|r| r.end == f.range.end).unwrap_or(u.len().saturating_sub(1));
@@ -243,11 +246,13 @@ pub fn place(final_text: &str, parts: &[(String, Vec<Flag>)]) -> Vec<Flag> {
             let needle = &part[lo..hi];
             if let Some(k) = once(&final_text[from..], needle).map(|k| k + from) {
                 let at = k + (f.range.start - lo);
-                out.push(Flag { range: at..at + f.range.len(), options: f.options.clone() });
-                from = at + f.range.len();
+                if at >= end {
+                    out.push(Flag { range: at..at + f.range.len(), options: f.options.clone() });
+                    end = at + f.range.len();
+                }
             }
         }
-        from = from.max(own_end);
+        from = end.max(own_end);
     }
     out
 }
@@ -445,6 +450,18 @@ mod tests {
         let placed = place(fin, &[(part.to_string(), f), ("ครับ".to_string(), whole("ครับ", "คับ"))]);
         let words: Vec<&str> = placed.iter().map(|f| &fin[f.range.clone()]).collect();
         assert_eq!(words, ["ดีพลอย", "ครับ"]);
+    }
+
+    #[test]
+    fn place_finds_two_flags_close_together_in_a_changed_part() {
+        // "prod" is within CONTEXT units after "ดีพลอย": its left context starts inside it.
+        let part = "ห้าร้อยบาท ลอง ดีพลอย ขึ้น prod เลย";
+        let f = flags(part, &alts(&["ห้าร้อยบาท ลอง deploy ขึ้น product เลย"]));
+        assert_eq!(f.len(), 2);
+        let fin = "500 บาท ลอง ดีพลอย ขึ้น prod เลย";
+        let placed = place(fin, &[(part.to_string(), f)]);
+        let words: Vec<&str> = placed.iter().map(|f| &fin[f.range.clone()]).collect();
+        assert_eq!(words, ["ดีพลอย", "prod"]);
     }
 
     #[test]
