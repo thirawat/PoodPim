@@ -357,9 +357,11 @@ pub fn snippets(text: &str, flags: &[Flag], max: usize) -> Vec<Snippet> {
         .collect()
 }
 
-/// `text` with the flagged stretch replaced by `option`.
+/// `text` with the flagged stretch replaced by `option`. A Latin option that lands against Thai
+/// letters gets a space on that side, as `corrections::finish` spaces them: options are trimmed,
+/// so "hotfix" for ⟨ฮอตฟิก⟩ in "ฮอตฟิกด่วน" is "hotfix ด่วน", not "hotfixด่วน".
 pub fn apply(text: &str, flag: &Flag, option: &str) -> String {
-    format!("{}{}{}", &text[..flag.range.start], option, &text[flag.range.end..])
+    crate::corrections::space_thai_latin(&format!("{}{}{}", &text[..flag.range.start], option, &text[flag.range.end..]))
 }
 
 #[cfg(test)]
@@ -508,8 +510,8 @@ mod tests {
         assert_eq!(&text[f[0].range.clone()], "ฮอตฟิก");
         assert_eq!(f[0].options, ["hotfix", "ฮอตฟิกซ์"]);
         assert_eq!(apply(text, &f[0], &f[0].options[1]), "ไป ฮอตฟิกซ์ด่ เลย");
-        // An option is trimmed: the space the reading had before the shared "ด่" is not kept.
-        assert_eq!(apply(text, &f[0], &f[0].options[0]), "ไป hotfixด่ เลย");
+        // The option is trimmed, but English against Thai letters is spaced again.
+        assert_eq!(apply(text, &f[0], &f[0].options[0]), "ไป hotfix ด่ เลย");
     }
 
     #[test]
