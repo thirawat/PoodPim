@@ -105,6 +105,8 @@ pub struct Overlay {
     phase: Phase,
     /// While listening: the end of what has been said so far, shown instead of the label.
     preview: String,
+    /// After Done or Copied: where the transcript is unsure, shown after the label.
+    glow: Vec<crate::glow::Snippet>,
     since: Instant,
     level: f32,
     shown: f32,
@@ -129,6 +131,24 @@ fn preview_tail(text: &str) -> String {
     std::iter::once('…').chain(chars[from..].iter().copied()).collect()
 }
 
+/// How long the pill stays when it shows unsure words.
+const GLOW_LINGER: Duration = Duration::from_secs(4);
+
+/// The label followed by the snippets; returns the text and the byte ranges of the words.
+fn glow_label(base: &str, snippets: &[crate::glow::Snippet]) -> (String, Vec<std::ops::Range<usize>>) {
+    let mut out = format!("{base} ·");
+    let mut marks = Vec::new();
+    for s in snippets {
+        out.push(' ');
+        out.push_str(&s.before);
+        let start = out.len();
+        out.push_str(&s.word);
+        marks.push(start..out.len());
+        out.push_str(&s.after);
+    }
+    (out, marks)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -137,6 +157,15 @@ mod tests {
         // 44 chars: the cut falls on ่ (the 3rd), which must not start the tail.
         let long = format!("ที่{}", "ก".repeat(41));
         assert_eq!(super::preview_tail(&long), format!("…{}", "ก".repeat(41)));
+    }
+
+    #[test]
+    fn glow_label_marks_the_words() {
+        let s = [crate::glow::Snippet { before: "…ลอง ".into(), word: "ดีพลอย".into(), after: " ขึ้น…".into() }];
+        let (label, marks) = super::glow_label("✓ พิมพ์แล้ว", &s);
+        assert_eq!(label, "✓ พิมพ์แล้ว · …ลอง ดีพลอย ขึ้น…");
+        assert_eq!(marks.len(), 1);
+        assert_eq!(&label[marks[0].clone()], "ดีพลอย");
     }
 }
 
@@ -158,6 +187,7 @@ impl Overlay {
         Self {
             phase: Phase::Hidden,
             preview: String::new(),
+            glow: Vec::new(),
             since: Instant::now(),
             level: 0.0,
             shown: 0.0,
@@ -171,6 +201,7 @@ impl Overlay {
         }
         self.phase = phase;
         self.preview.clear();
+        self.glow.clear();
         self.since = Instant::now();
         if self.view.is_none() && self.phase != Phase::Hidden {
             self.view = sys::View::new();
@@ -179,13 +210,13 @@ impl Overlay {
             if self.phase == Phase::Hidden {
                 v.hide();
             } else {
-                v.show(&self.phase.label(), self.phase.rgb());
+                v.show(&self.phase.label(), &[], self.phase.rgb());
                 if !v.on_active_space() {
                     // A new panel joins the Spaces there are now (see View::on_active_space).
                     eprintln!("overlay: not on the current Space, made again");
                     self.view = sys::View::new();
                     if let Some(v) = &self.view {
-                        v.show(&self.phase.label(), self.phase.rgb());
+                        v.show(&self.phase.label(), &[], self.phase.rgb());
                     }
                 }
             }
@@ -203,7 +234,20 @@ impl Overlay {
         self.preview = tail;
         if let Some(v) = &self.view {
             let label = if self.preview.is_empty() { self.phase.label() } else { self.preview.clone() };
-            v.show(&label, self.phase.rgb());
+            v.show(&label, &[], self.phase.rgb());
+        }
+    }
+
+    /// After Done or Copied: show where the transcript is unsure, and stay GLOW_LINGER.
+    pub fn set_glow(&mut self, snippets: Vec<crate::glow::Snippet>) {
+        if snippets.is_empty() || !matches!(self.phase, Phase::Done | Phase::Copied { .. }) {
+            return;
+        }
+        self.glow = snippets;
+        self.since = Instant::now();
+        if let Some(v) = &self.view {
+            let (label, marks) = glow_label(&self.phase.label(), &self.glow);
+            v.show(&label, &marks, self.phase.rgb());
         }
     }
 
@@ -215,7 +259,7 @@ impl Overlay {
 
     /// Advances the animation. Returns true while it should be called again soon (~30 fps).
     pub fn tick(&mut self) -> bool {
-        if let Some(d) = self.phase.linger() {
+        if let Some(d) = if self.glow.is_empty() { self.phase.linger() } else { Some(GLOW_LINGER) } {
             if self.since.elapsed() >= d {
                 self.set(Phase::Hidden);
             }
@@ -254,9 +298,10 @@ mod mac {
     use objc2::{MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{
         NSBackingStoreType, NSBox, NSBoxType, NSColor, NSFont, NSFontWeightMedium, NSPanel, NSScreen, NSStatusWindowLevel,
-        NSTextField, NSTitlePosition, NSWindowCollectionBehavior, NSWindowStyleMask,
+        NSTextField, NSTitlePosition, NSWindowCollectionBehavior, NSWindowStyleMask, NSFontAttributeName,
+        NSForegroundColorAttributeName,
     };
-    use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+    use objc2_foundation::{NSMutableAttributedString, NSPoint, NSRange, NSRect, NSSize, NSString};
 
     use super::BARS;
 
@@ -268,6 +313,8 @@ mod mac {
     const MAX_BAR_H: f64 = 24.0;
     /// Distance from the bottom of the usable screen area (above the Dock).
     const BOTTOM: f64 = 64.0;
+    /// Unsure words in the label.
+    const GLOW_RGB: [f64; 3] = [1.0, 0.86, 0.35];
 
     pub struct View {
         mtm: MainThreadMarker,
@@ -344,9 +391,26 @@ mod mac {
             }
         }
 
-        pub fn show(&self, text: &str, rgb: [f64; 3]) {
+        /// `marks`: byte ranges of `text` drawn in GLOW_RGB.
+        pub fn show(&self, text: &str, marks: &[std::ops::Range<usize>], rgb: [f64; 3]) {
             unsafe {
-                self.label.setStringValue(&NSString::from_str(text));
+                if marks.is_empty() {
+                    // Also brings back the label's own font and colour after an attributed one.
+                    self.label.setStringValue(&NSString::from_str(text));
+                } else {
+                    let s = NSMutableAttributedString::from_nsstring(&NSString::from_str(text));
+                    let utf16 = |b: usize| text[..b].encode_utf16().count();
+                    let all = NSRange::new(0, utf16(text.len()));
+                    let font = NSFont::systemFontOfSize_weight(14.0, NSFontWeightMedium);
+                    s.addAttribute_value_range(NSFontAttributeName, &font, all);
+                    s.addAttribute_value_range(NSForegroundColorAttributeName, &NSColor::whiteColor(), all);
+                    let glow = color(GLOW_RGB, 1.0);
+                    for m in marks {
+                        let (a, b) = (utf16(m.start), utf16(m.end));
+                        s.addAttribute_value_range(NSForegroundColorAttributeName, &glow, NSRange::new(a, b - a));
+                    }
+                    self.label.setAttributedStringValue(&s);
+                }
                 let fit = self.label.fittingSize();
                 let bars_w = BARS as f64 * BAR_W + (BARS - 1) as f64 * BAR_GAP;
                 let w = (PAD + bars_w + GAP + fit.width + PAD + 4.0).ceil();
@@ -439,12 +503,16 @@ mod win {
     const MAX_BAR_H: f32 = 24.0;
     /// Distance from the bottom of the work area (above the taskbar).
     const BOTTOM: f32 = 64.0;
+    /// Unsure words in the label.
+    const GLOW_RGB: [f64; 3] = [1.0, 0.86, 0.35];
 
     /// What WM_PAINT draws (one overlay per app, on one thread). Sizes are in pixels at
     /// `scale` (the monitor's DPI / 96: tao makes the process DPI-aware, so nothing is scaled
     /// for us).
     struct Look {
         text: Vec<u16>,
+        /// UTF-16 index ranges of `text` drawn in GLOW_RGB.
+        marks: Vec<std::ops::Range<usize>>,
         rgb: [f64; 3],
         bars: [f32; BARS],
         width: i32,
@@ -517,13 +585,24 @@ mod win {
                 let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 235, LWA_ALPHA);
                 let font = make_font(1.0);
                 LOOK.with(|l| {
-                    *l.borrow_mut() = Some(Look { text: Vec::new(), rgb: [1.0; 3], bars: [0.15; BARS], width: 200, scale: 1.0, font })
+                    *l.borrow_mut() = Some(Look {
+                        text: Vec::new(),
+                        marks: Vec::new(),
+                        rgb: [1.0; 3],
+                        bars: [0.15; BARS],
+                        width: 200,
+                        scale: 1.0,
+                        font,
+                    })
                 });
                 Some(Self { hwnd })
             }
         }
 
-        pub fn show(&self, text: &str, rgb: [f64; 3]) {
+        /// `marks`: byte ranges of `text` drawn in GLOW_RGB.
+        pub fn show(&self, text: &str, marks: &[std::ops::Range<usize>], rgb: [f64; 3]) {
+            let utf16 = |b: usize| text[..b].encode_utf16().count();
+            let marks: Vec<std::ops::Range<usize>> = marks.iter().map(|m| utf16(m.start)..utf16(m.end)).collect();
             let text: Vec<u16> = text.encode_utf16().collect();
             // The screen the user is working on: move there first, so the DPI read below is
             // that monitor's.
@@ -562,6 +641,7 @@ mod win {
                 let bars_w = BARS as f32 * BAR_W + (BARS - 1) as f32 * BAR_GAP;
                 look.width = look.px(PAD + bars_w + GAP + PAD) + size.cx;
                 look.text = text;
+                look.marks = marks;
                 look.rgb = rgb;
                 Some((look.width, look.px(H), look.px(BOTTOM)))
             });
@@ -646,7 +726,25 @@ mod win {
                 let mut size = SIZE::default();
                 let _ = GetTextExtentPoint32W(mem, &look.text, &mut size);
                 let bars_w = BARS as f32 * BAR_W + (BARS - 1) as f32 * BAR_GAP;
-                let _ = TextOutW(mem, look.px(PAD + bars_w + GAP), (h - size.cy) / 2, &look.text);
+                let y = (h - size.cy) / 2;
+                // Runs: plain white, marks in GLOW_RGB; each run advances x by its own width.
+                let mut cuts: Vec<usize> = vec![0, look.text.len()];
+                for m in &look.marks {
+                    cuts.push(m.start.min(look.text.len()));
+                    cuts.push(m.end.min(look.text.len()));
+                }
+                cuts.sort_unstable();
+                cuts.dedup();
+                let mut x = look.px(PAD + bars_w + GAP);
+                for w in cuts.windows(2) {
+                    let run = &look.text[w[0]..w[1]];
+                    let marked = look.marks.iter().any(|m| m.start <= w[0] && w[1] <= m.end);
+                    SetTextColor(mem, if marked { colorref(GLOW_RGB) } else { COLORREF(0x00FF_FFFF) });
+                    let _ = TextOutW(mem, x, y, run);
+                    let mut rs = SIZE::default();
+                    let _ = GetTextExtentPoint32W(mem, run, &mut rs);
+                    x += rs.cx;
+                }
                 SelectObject(mem, old_font);
                 let _ = BitBlt(dc, 0, 0, w, h, Some(mem), 0, 0, SRCCOPY);
                 SelectObject(mem, old_bmp);

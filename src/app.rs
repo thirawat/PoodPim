@@ -1044,6 +1044,7 @@ impl App {
                     };
                     if phase != Phase::Working {
                         self.overlay.set(if phase == Phase::Done && self.mic_lost { Phase::MicLost } else { phase });
+                        self.overlay.set_glow(self.glow_pill.clone()); // only over Done or Copied
                     }
                 } else if !out.errors.is_empty() {
                     self.overlay.set(Phase::Failed);
@@ -1205,6 +1206,7 @@ impl App {
                 // pasted while recording or transcribing has this one).
                 if generation == self.rec_gen && !matches!(self.state, State::Recording | State::Transcribing) {
                     self.overlay.set(phase);
+                    self.overlay.set_glow(self.glow_pill.clone());
                 }
             }
             UserEvent::DecoderInt8(r) => match r {
@@ -1813,6 +1815,7 @@ impl App {
         self.rec_gen += 1;
         self.preview_from = (usize::MAX, 0); // a new recording: its first preview needs no new sound
         self.end_live();
+        self.glow_pill.clear(); // a newer recording's Delivered must not show an older glow
         let (p, generation) = (self.proxy.clone(), self.rec_gen);
         let on_part = move |t: &str| {
             let _ = p.send_event(UserEvent::Part(generation, t.to_string()));
