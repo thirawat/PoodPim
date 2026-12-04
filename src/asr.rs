@@ -110,6 +110,15 @@ fn decoder_step(decoder: &mut Session) -> Result<()> {
     Ok(())
 }
 
+/// What `transcribe` gives (`text`) and other readings of the same speech, for showing where
+/// the text is unsure (`crate::glow`). No alternatives where only greedy decoding ran.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Readings {
+    pub text: String,
+    /// The best by the model alone, beam #2, beam #3, greedy: in that order, may repeat `text`.
+    pub alternatives: Vec<String>,
+}
+
 #[derive(Clone)]
 struct Hyp {
     tokens: Vec<usize>,
@@ -284,24 +293,49 @@ impl OpenThaiAsr {
     /// Speech (16 kHz mono) to text. With `mixed_english` and a non-empty `vocabulary`, beam
     /// search favours the vocabulary's words; otherwise greedy decoding.
     pub fn transcribe(&mut self, audio: &[f32], mixed_english: bool, vocabulary: &Hotwords) -> Result<String> {
+        Ok(self.transcribe_readings(audio, mixed_english, vocabulary)?.text)
+    }
+
+    /// As `transcribe`, with the other readings beam search leaves (none for greedy decoding).
+    pub fn transcribe_readings(&mut self, audio: &[f32], mixed_english: bool, vocabulary: &Hotwords) -> Result<Readings> {
         if audio.len() < (SAMPLE_RATE as usize) / 5 {
-            return Ok(String::new());
+            return Ok(Readings::default());
         }
         let t_start = std::time::Instant::now();
         let (encoded, frames, t_mel) = self.encode(audio, mixed_english)?;
         let t_enc = t_start.elapsed();
 
         let short = audio.len() < 2 * SAMPLE_RATE as usize;
-        let (ids, at) = if self.beam > 0 && !short && mixed_english && !vocabulary.is_empty() {
-            self.beam_search(&encoded, frames, self.beam, self.beam_blank_bias, vocabulary)?
+        let quiet = if self.pause_frames > 0 { crate::segment::quiet_frames(audio, SAMPLE_RATE as usize) } else { Vec::new() };
+        let (ids, at, alternatives) = if self.beam > 0 && !short && mixed_english && !vocabulary.is_empty() {
+            let hyps = self.beam_search_all(&encoded, frames, self.beam, self.beam_blank_bias, vocabulary)?;
+            let alternatives = self.alternatives(&hyps, &encoded, frames, &quiet, vocabulary)?;
+            let (ids, at) = hyps.into_iter().next().map(|h| (h.tokens, h.frames)).unwrap_or_default();
+            (ids, at, alternatives)
         } else {
-            self.greedy(&encoded, frames, if short { -2.5 } else { -1.0 })?
+            let (ids, at) = self.greedy(&encoded, frames, if short { -2.5 } else { -1.0 })?;
+            (ids, at, Vec::new())
         };
         if std::env::var_os("POODPIM_TIMING").is_some() {
             eprintln!("mel {:?} enc {:?} dec {:?} frames {frames} tokens {}", t_mel, t_enc - t_mel, t_start.elapsed() - t_enc, ids.len());
         }
-        let quiet = if self.pause_frames > 0 { crate::segment::quiet_frames(audio, SAMPLE_RATE as usize) } else { Vec::new() };
-        Ok(self.detokenize(&ids, &at, &quiet, vocabulary))
+        Ok(Readings { text: self.detokenize(&ids, &at, &quiet, vocabulary), alternatives })
+    }
+
+    /// The readings glow compares the text with (asr-eval lab/magi.py measured these four):
+    /// the best hypothesis by the model alone, beam #2 and #3, and greedy decoding of the same
+    /// encoder frames (with the blank bias of the plain greedy path).
+    fn alternatives(&mut self, hyps: &[Hyp], enc: &[f32], frames: usize, quiet: &[bool], vocabulary: &Hotwords) -> Result<Vec<String>> {
+        let mut out: Vec<String> = hyps
+            .iter()
+            .max_by(|a, b| a.plain.total_cmp(&b.plain))
+            .into_iter()
+            .chain(hyps.iter().skip(1).take(2))
+            .map(|h| self.detokenize(&h.tokens, &h.frames, quiet, vocabulary))
+            .collect();
+        let (ids, at) = self.greedy(enc, frames, -1.0)?;
+        out.push(self.detokenize(&ids, &at, quiet, vocabulary));
+        Ok(out)
     }
 
     /// Log-mel features through the encoder: (encoded frames [frames * ENC_DIM], frames, time
@@ -375,10 +409,7 @@ impl OpenThaiAsr {
     /// decoder in one batched call; scores are log-softmax. A hypothesis may emit up to
     /// `BEAM_SYMBOLS_PER_FRAME` pieces in one 80 ms frame (fast speech needs more than one;
     /// with a single one, letters went missing), but only while it can still make the beam.
-    fn beam_search(&mut self, enc: &[f32], frames: usize, beam: usize, blank_bias: f32, hw: &Hotwords) -> Result<(Vec<usize>, Vec<u32>)> {
-        Ok(self.beam_search_all(enc, frames, beam, blank_bias, hw)?.into_iter().next().map(|h| (h.tokens, h.frames)).unwrap_or_default())
-    }
-
+    ///
     /// Every hypothesis left at the end, best first (an unfinished hotword match doesn't count).
     fn beam_search_all(&mut self, enc: &[f32], frames: usize, beam: usize, blank_bias: f32, hw: &Hotwords) -> Result<Vec<Hyp>> {
         const BEAM_SYMBOLS_PER_FRAME: usize = 3;
