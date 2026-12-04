@@ -32,6 +32,8 @@
 - **See the words as you speak** in a small pill at the bottom of the screen.
 - **Long dictation:** up to 10 minutes at a time, transcribed while you talk, so letting go waits ~1–2 s.
 - **Thai mixed with English,** with your own vocabulary (company, product and tech terms) and automatic corrections.
+- **Shows where it's unsure:** words the model wasn't sure of glow in the pill, and Recent
+  offers what else it may have been — pick one to copy the fixed text and remember it.
 - **Transcribe files:** recordings, videos and YouTube downloads to text, from the menu or the [command line](#command-line-and-ai-agents).
 - **For a team:** an optional transcription server on your own AWS account, for computers with little memory.
 - **Easy to keep:** one-line install; the app checks for updates and asks before updating.

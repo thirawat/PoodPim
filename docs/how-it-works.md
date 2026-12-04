@@ -165,6 +165,15 @@ The model hears many English words in Thai speech but spells them by ear ("จ�
   below this lowered CER (tech 24.0 → 23.2%, BA 26.0 → 24.9%) and found more English words
   (63.0 → 65.2%, 50.0 → 51.2%) at no measurable cost in time; beams of 8 or 12 without it
   did less well.
+- **Unsure words glow.** Besides its best reading, the beam leaves others: the best by the
+  model alone, its 2nd and 3rd, and a greedy decode of the same encoder output. Where they
+  disagree with the typed text, the pill shows the words in yellow for a few seconds, and
+  menu › Recent offers the other readings; picking one copies the fixed text and can save it
+  as a correction. A pick is only offered to be remembered when it is safe as a rule: an
+  English word, or a Thai stretch of three letters or more without commas. On the tech and
+  BA clips this flagged about 7–8% of the text, and close to 60% of what it flagged was
+  wrong (about 20% of all text is). Voting between the readings didn't lower errors: they
+  come from one model and make the same mistakes.
 - **Acronyms.** Tech acronyms spelled in Thai are written in Latin ("จีพียู" → "GPU").
 - **Corrections.** Replacements applied after decoding, in the app, so with either backend
   (lines `heard, heard = wanted`; started from [assets/corrections.txt](../assets/corrections.txt)).
