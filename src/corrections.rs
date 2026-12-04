@@ -164,17 +164,18 @@ fn tidy_spaces(text: &str) -> String {
 }
 
 /// Whether `heard = wanted` can be saved as a correction without harm. Thai text is matched
-/// as a plain substring, so a short Thai `heard` ("ย") would change it everywhere; Latin
-/// text is matched as whole words. "," and "=" would break the line's format.
+/// as a plain substring, so a short Thai `heard` ("ย", "ครับ") would change it everywhere:
+/// it needs 4 letters or more. Latin text is matched as whole words, but a short one ("it")
+/// is too common: it needs 3 letters or more. "," and "=" would break the line's format.
 pub fn safe_to_remember(heard: &str, wanted: &str) -> bool {
     let (heard, wanted) = (heard.trim(), wanted.trim());
     if heard.is_empty() || wanted.is_empty() || heard.contains([',', '=', '\n']) || wanted.contains(['=', '\n']) {
         return false;
     }
     if heard.chars().any(|c| c.is_ascii_alphabetic()) {
-        return true;
+        return heard.chars().filter(char::is_ascii_alphabetic).count() >= 3;
     }
-    crate::glow::units(heard).iter().filter(|&r| !heard[r.clone()].trim().is_empty()).count() >= 3
+    crate::glow::units(heard).iter().filter(|&r| !heard[r.clone()].trim().is_empty()).count() >= 4
 }
 
 /// Appends `heard = wanted` to the user's corrections file (menu → Add correction…).
@@ -203,6 +204,9 @@ mod tests {
         assert!(safe_to_remember("Spiderman", "Spider-Man"), "Latin words match whole words only");
         assert!(!safe_to_remember("นะ", "น่ะ"));
         assert!(!safe_to_remember(" ", "x"));
+        assert!(!safe_to_remember("ครับ", "คับ"), "three Thai letters are in too many words");
+        assert!(!safe_to_remember("it", "is"), "a short English word is too common");
+        assert!(safe_to_remember("API", "IPA"));
     }
 
     #[test]

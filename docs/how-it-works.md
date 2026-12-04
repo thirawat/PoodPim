@@ -170,10 +170,10 @@ The model hears many English words in Thai speech but spells them by ear ("จ�
   disagree with the typed text, the pill shows the words in yellow for a few seconds, and
   menu › Recent offers the other readings; picking one copies the fixed text and can save it
   as a correction. A pick is only offered to be remembered when it is safe as a rule: an
-  English word, or a Thai stretch of three letters or more without commas. On the tech and
-  BA clips this flagged about 7–8% of the text, and close to 60% of what it flagged was
-  wrong (about 20% of all text is). Voting between the readings didn't lower errors: they
-  come from one model and make the same mistakes.
+  English word of three letters or more, or a Thai stretch of four letters or more without
+  commas. On the tech and BA clips this flagged about 7–8% of the text, and close to 60% of
+  what it flagged was wrong (about 20% of all text is). Voting between the readings didn't
+  lower errors: they come from one model and make the same mistakes.
 - **Acronyms.** Tech acronyms spelled in Thai are written in Latin ("จีพียู" → "GPU").
 - **Corrections.** Replacements applied after decoding, in the app, so with either backend
   (lines `heard, heard = wanted`; started from [assets/corrections.txt](../assets/corrections.txt)).
