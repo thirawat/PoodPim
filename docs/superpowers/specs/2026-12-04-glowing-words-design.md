@@ -95,9 +95,10 @@ Text is post-processed by `corrections::finish` (corrections, digits). Live part
 one by one in `type_part`. The rest is finished joined at the end. Flags are computed on
 finished strings, then placed in the final transcript:
 
-- **Per part:** the worker gets `Readings`. `on_part` gets `(&str, &[String])`: the text exactly
-  as today, plus the part's alternatives. They travel in the same event to `type_part`, with no
-  new channel. `type_part` already runs for every part, typed live or not.
+- **Per part:** the local engine's transcribe closure sends `UserEvent::Readings(generation,
+  text, alternatives)` right before returning the text. The pipeline then calls `on_part`, which
+  sends `Part`, so the event loop sees Readings first. `type_part` uses them only if the
+  generation and text match. `Pipeline` and its other users are unchanged.
 - In the app, `finish` is applied to the part's text and each of its alternatives. Then
   `glow::flags` runs on those finished strings.
 - **Placement:** `glow::place` finds each flagged span in the final transcript by its span plus

@@ -42,6 +42,12 @@ const MAX_RECORDING: Duration = Duration::from_secs(10 * 60);
 const POLL: Duration = Duration::from_millis(100);
 /// How many transcripts the Recent menu keeps (in memory only, gone when the app quits).
 const RECENT: usize = 10;
+
+/// A transcript in menu › Recent, with where it was unsure (never written anywhere).
+struct RecentText {
+    text: String,
+    flags: Vec<crate::glow::Flag>,
+}
 /// Recording goes on this long after the talk key is let go: people let go while saying the
 /// last syllable (fast speakers especially), and the sound card still holds a bit of audio.
 const TAIL: Duration = Duration::from_millis(200);
@@ -85,6 +91,9 @@ enum UserEvent {
     Delivered(u64, Phase),
     /// One segment's text, as soon as it is transcribed (the recording may still go on).
     Part(u64, String),
+    /// The other readings of a part, just before its Part event (local engine only):
+    /// (generation, the part's text as Part will give it, alternatives).
+    Readings(u64, String, Vec<String>),
     /// What the unfinished part (the n-th of the recording, from 0) sounds like so far;
     /// true if only its end was transcribed (PREVIEW_WINDOW).
     Preview(u64, usize, String, bool),
@@ -189,7 +198,7 @@ struct App {
     handsfree: bool,
     last_text: String,
     /// The last RECENT transcripts, newest first (menu › Recent). Never written anywhere.
-    recent: std::collections::VecDeque<String>,
+    recent: std::collections::VecDeque<RecentText>,
     /// The Recent menu must be rebuilt (a transcript was added).
     recent_dirty: bool,
     /// Recent menu entries: (Paste id, Fix a word id), in the order of `recent`.
@@ -217,6 +226,13 @@ struct App {
     /// transcribed so far (after corrections), the parts typed, and the typer with the window
     /// it types into. A part is typed only if every part before it was.
     heard: Vec<String>,
+    /// Flags of each part in `heard` (same order; empty if none or no readings).
+    heard_flags: Vec<Vec<crate::glow::Flag>>,
+    /// The readings that came just before the next Part (see UserEvent::Readings).
+    pending_readings: Option<(u64, String, Vec<String>)>,
+    /// What the pill shows as unsure for the last transcript, kept to show again when a
+    /// Delivered event changes the pill's phase.
+    glow_pill: Vec<crate::glow::Snippet>,
     typed: Vec<String>,
     /// `live_preview`: the unfinished part as heard so far (which part, from 0; text; only its
     /// end), when the last preview was started, and whether one is running.
@@ -435,6 +451,9 @@ pub fn run() -> Result<()> {
         pipeline: None,
         rec_gen: 0,
         heard: Vec::new(),
+        heard_flags: Vec::new(),
+        pending_readings: None,
+        glow_pill: Vec::new(),
         typed: Vec::new(),
         preview: (0, String::new(), false),
         preview_at: Instant::now(),
@@ -551,7 +570,7 @@ pub fn run() -> Result<()> {
                     } else if id == ui.settings.id() {
                         app.want_settings = true;
                     } else if let Some(k) = app.recent_ids.iter().position(|(p, f)| p == id || f == id) {
-                        let text = app.recent[k].clone();
+                        let text = app.recent[k].text.clone();
                         if app.recent_ids[k].0 == *id {
                             if let phase @ Phase::Copied { .. } = app.paste(text) {
                                 app.overlay.set(phase);
@@ -986,12 +1005,20 @@ impl App {
                     let secure = self.secure_seen || platform::secure_input();
                     let shown = if secure { "(Secure Input: text not logged)" } else { said(&text) };
                     eprintln!("{:.1}s in {} segment(s), {} typed live: {}", out.audio_s, out.segments, typed.len(), shown);
+                    let flags = if secure {
+                        Vec::new()
+                    } else {
+                        let parts: Vec<(String, Vec<crate::glow::Flag>)> =
+                            self.heard.iter().cloned().zip(self.heard_flags.iter().cloned()).collect();
+                        crate::glow::place(&text, &parts)
+                    };
+                    self.glow_pill = crate::glow::snippets(&text, &flags, 2);
                     if secure {
                         // Likely a password: pasted, but not kept for the menu (nor shown while heard).
                         eprintln!("Secure Input is on: not kept in Recent");
                     } else {
                         self.last_text = text.clone();
-                        self.recent.push_front(text.clone());
+                        self.recent.push_front(RecentText { text: text.clone(), flags });
                         self.recent.truncate(RECENT);
                         self.recent_dirty = true;
                     }
@@ -1162,6 +1189,11 @@ impl App {
                 }
             }
             UserEvent::Part(generation, text) => self.type_part(generation, text),
+            UserEvent::Readings(generation, text, alternatives) => {
+                if generation == self.rec_gen {
+                    self.pending_readings = Some((generation, text, alternatives));
+                }
+            }
             UserEvent::Preview(generation, part, text, clipped) => {
                 if generation == self.rec_gen && self.state == State::Recording {
                     self.preview = (part, corrections::finish(&text, &self.corrections, self.cfg.numbers_as_digits), clipped);
@@ -1794,9 +1826,14 @@ impl App {
                 // Freed when idle: load it while the user speaks; segments wait for it.
                 let waking = self.wake_model();
                 let vocabulary = self.vocabulary.clone();
+                let (rp, generation) = (self.proxy.clone(), self.rec_gen);
                 Pipeline::start(
                     move |a: &[f32]| match waking.wait() {
-                        Ok(asr) => asr.lock().unwrap_or_else(|e| e.into_inner()).transcribe(a, mixed, &vocabulary),
+                        Ok(asr) => {
+                            let r = asr.lock().unwrap_or_else(|e| e.into_inner()).transcribe_readings(a, mixed, &vocabulary)?;
+                            let _ = rp.send_event(UserEvent::Readings(generation, r.text.trim().to_string(), r.alternatives));
+                            Ok(r.text)
+                        }
                         Err(e) => Err(anyhow::anyhow!("loading the model: {e}")),
                     },
                     None,
@@ -1806,7 +1843,16 @@ impl App {
             Backend::Local => {
                 let asr = self.asr.clone().expect("model loaded in Idle state");
                 let vocabulary = self.vocabulary.clone();
-                Pipeline::start(move |a: &[f32]| asr.lock().unwrap_or_else(|e| e.into_inner()).transcribe(a, mixed, &vocabulary), None, on_part)
+                let (rp, generation) = (self.proxy.clone(), self.rec_gen);
+                Pipeline::start(
+                    move |a: &[f32]| {
+                        let r = asr.lock().unwrap_or_else(|e| e.into_inner()).transcribe_readings(a, mixed, &vocabulary)?;
+                        let _ = rp.send_event(UserEvent::Readings(generation, r.text.trim().to_string(), r.alternatives));
+                        Ok(r.text)
+                    },
+                    None,
+                    on_part,
+                )
             }
             Backend::Lambda => {
                 let stale = self.last_server_ok.is_none_or(|t| t.elapsed() > ASSUME_WARM);
@@ -1828,7 +1874,15 @@ impl App {
         if generation != self.rec_gen {
             return; // cancelled recording
         }
+        // Its readings came just before (same text); a retried or empty part has none.
+        let alternatives = match self.pending_readings.take() {
+            Some((g, t, alts)) if g == generation && t == text => alts,
+            _ => Vec::new(),
+        };
         let text = corrections::finish(&text, &self.corrections, self.cfg.numbers_as_digits);
+        let alternatives: Vec<String> =
+            alternatives.iter().map(|a| corrections::finish(a.trim(), &self.corrections, self.cfg.numbers_as_digits)).collect();
+        self.heard_flags.push(crate::glow::flags(&text, &alternatives));
         self.heard.push(text.clone());
         self.show_heard();
         let live = self.cfg.live_typing && !self.cfg.copy_only && self.handsfree && self.state == State::Recording;
@@ -1856,6 +1910,8 @@ impl App {
     /// Forgets this recording's live typing; the typer puts the clipboard back once done.
     fn end_live(&mut self) {
         self.heard.clear();
+        self.heard_flags.clear();
+        self.pending_readings = None;
         self.preview = (0, String::new(), false);
         self.typed.clear();
         if let Some((typer, _)) = self.typer.take() {
@@ -2344,7 +2400,8 @@ impl App {
             let _ = menu.remove(&entry);
         }
         self.recent_ids.clear();
-        for text in &self.recent {
+        for r in &self.recent {
+            let text = &r.text;
             let label: String = if text.chars().count() > 40 { text.chars().take(40).chain("…".chars()).collect() } else { text.clone() };
             let entry = Submenu::new(label.replace('&', "&&"), true);
             let paste = MenuItem::new("Paste", true, None);
