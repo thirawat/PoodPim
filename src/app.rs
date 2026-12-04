@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::asr::OpenThaiAsr;
@@ -116,6 +116,8 @@ enum UserEvent {
     UninstallAnswer(Option<bool>),
     /// From "Add correction…": (heard, wanted), or None if cancelled.
     CorrectionAnswer(Option<(String, String)>),
+    /// "Remember this fix?" after a Recent pick: Some((heard, wanted)) if yes.
+    RememberFix(Option<(String, String)>),
     /// Answer to "replace the old model with the smaller one?".
     ModelUpgradeAnswer(bool),
     ModelUpgradeProgress(u64, u64),
@@ -203,6 +205,8 @@ struct App {
     recent_dirty: bool,
     /// Recent menu entries: (Paste id, Fix a word id), in the order of `recent`.
     recent_ids: Vec<(MenuId, MenuId)>,
+    /// Recent menu items that pick another reading: (item, recent index, flag index, option index).
+    recent_fixes: Vec<(MenuId, usize, usize, usize)>,
     recent_entries: Vec<Submenu>,
     /// The Settings window, while open.
     settings: Option<crate::settings::SettingsWindow>,
@@ -438,6 +442,7 @@ pub fn run() -> Result<()> {
         recent: Default::default(),
         recent_dirty: false,
         recent_ids: Vec::new(),
+        recent_fixes: Vec::new(),
         recent_entries: Vec::new(),
         settings: None,
         want_settings: false,
@@ -569,6 +574,8 @@ pub fn run() -> Result<()> {
                         return;
                     } else if id == ui.settings.id() {
                         app.want_settings = true;
+                    } else if let Some(&(_, ri, fi, oi)) = app.recent_fixes.iter().find(|(m, ..)| m == id) {
+                        app.pick_fix(ri, fi, oi);
                     } else if let Some(k) = app.recent_ids.iter().position(|(p, f)| p == id || f == id) {
                         let text = app.recent[k].text.clone();
                         if app.recent_ids[k].0 == *id {
@@ -1151,6 +1158,20 @@ impl App {
                     Err(e) => show_alert(format!("บันทึกไม่ได้: {e}")),
                 }
             }
+            UserEvent::RememberFix(answer) => {
+                self.dialog_open = false;
+                let Some((heard, wanted)) = answer else { return };
+                let saved = corrections::add_to_user_file(&heard, &wanted).and_then(|()| {
+                    if wanted.chars().any(|c| c.is_ascii_alphabetic()) { hotwords::add_to_user_file(&wanted).map(|_| ()) } else { Ok(()) }
+                });
+                match saved {
+                    Ok(()) => {
+                        self.reload_vocabulary();
+                        eprintln!("remembered a fix");
+                    }
+                    Err(e) => show_alert(format!("บันทึกไม่ได้: {e}")),
+                }
+            }
             UserEvent::ModelUpgradeAnswer(yes) => {
                 self.dialog_open = false;
                 if !yes {
@@ -1303,6 +1324,33 @@ impl App {
                 "ไว้ทีหลัง",
             );
             let _ = p.send_event(UserEvent::ModelUpgradeAnswer(yes));
+        });
+    }
+
+    /// A Recent pick: copy the transcript with the option in place, then ask whether to
+    /// remember it (a correction, and the term in My vocabulary if it has Latin letters).
+    fn pick_fix(&mut self, ri: usize, fi: usize, oi: usize) {
+        let Some(r) = self.recent.get(ri) else { return };
+        let Some(f) = r.flags.get(fi) else { return };
+        let Some(option) = f.options.get(oi).cloned() else { return };
+        let heard = r.text[f.range.clone()].to_string();
+        let fixed = crate::glow::apply(&r.text, f, &option);
+        match inserter::copy_text(&fixed) {
+            Ok(()) => self.overlay.set(Phase::FixCopied),
+            Err(e) => {
+                eprintln!("copy error: {e:#}");
+                self.overlay.set(Phase::Failed);
+                return;
+            }
+        }
+        if self.dialog_open {
+            return;
+        }
+        self.dialog_open = true;
+        let p = self.proxy.clone();
+        std::thread::spawn(move || {
+            let yes = platform::confirm(&format!("จำไว้ใช้ครั้งต่อไปไหม\n\"{heard}\" → \"{option}\""), "จำไว้", "ไม่ต้อง");
+            let _ = p.send_event(UserEvent::RememberFix(yes.then_some((heard, option))));
         });
     }
 
@@ -2397,19 +2445,34 @@ impl App {
         }
     }
 
-    /// Fills menu › Recent: one submenu per transcript, with Paste and Fix a word….
+    /// Fills menu › Recent: one submenu per transcript, with up to 6 other readings of its
+    /// unsure words, then Paste and Fix a word….
     fn rebuild_recent(&mut self, menu: &Submenu) {
         for entry in self.recent_entries.drain(..) {
             let _ = menu.remove(&entry);
         }
         self.recent_ids.clear();
-        for r in &self.recent {
+        self.recent_fixes.clear();
+        for (ri, r) in self.recent.iter().enumerate() {
             let text = &r.text;
             let label: String = if text.chars().count() > 40 { text.chars().take(40).chain("…".chars()).collect() } else { text.clone() };
             let entry = Submenu::new(label.replace('&', "&&"), true);
+            let mut items: Vec<MenuItem> = Vec::new();
+            'fixes: for (fi, f) in r.flags.iter().enumerate() {
+                for (oi, o) in f.options.iter().enumerate() {
+                    if items.len() == 6 {
+                        break 'fixes;
+                    }
+                    let item = MenuItem::new(format!("{} → {}", &text[f.range.clone()], o).replace('&', "&&"), true, None);
+                    self.recent_fixes.push((item.id().clone(), ri, fi, oi));
+                    items.push(item);
+                }
+            }
             let paste = MenuItem::new("Paste", true, None);
             let fix = MenuItem::new("Fix a word…", true, None);
-            let _ = entry.append_items(&[&paste, &fix]);
+            let mut all: Vec<&dyn IsMenuItem> = items.iter().map(|i| i as &dyn IsMenuItem).collect();
+            all.extend([&paste as &dyn IsMenuItem, &fix]);
+            let _ = entry.append_items(&all);
             let _ = menu.append(&entry);
             self.recent_ids.push((paste.id().clone(), fix.id().clone()));
             self.recent_entries.push(entry);

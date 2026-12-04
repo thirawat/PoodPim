@@ -21,6 +21,8 @@ pub enum Phase {
     /// The text is on the clipboard for the user to paste. `elevated`: because the focused app
     /// runs as administrator (Windows); else asked for (copy only) or the window changed.
     Copied { elevated: bool },
+    /// A Recent pick: the fixed transcript is on the clipboard.
+    FixCopied,
     NoSpeech,
     /// The microphone stopped sending sound (unplugged, Bluetooth dropped): what was heard
     /// until then was typed.
@@ -55,6 +57,7 @@ impl Phase {
             Phase::Done => "✓ พิมพ์แล้ว".into(),
             Phase::Copied { elevated: true } => "คัดลอกไว้แล้ว กด Ctrl+V เอง (แอปนี้รันแบบ Administrator)".into(),
             Phase::Copied { elevated: false } => format!("คัดลอกไว้แล้ว กด {} เพื่อวาง", crate::platform::PASTE_KEY_LABEL),
+            Phase::FixCopied => format!("คัดลอกข้อความที่แก้แล้ว กด {} เพื่อวาง", crate::platform::PASTE_KEY_LABEL),
             Phase::NoSpeech => "ไม่ได้ยินเสียงพูด".into(),
             Phase::MicLost => "ไมโครโฟนหยุดส่งเสียง จึงจบให้ก่อน".into(),
             Phase::MicSilent => "ไมโครโฟนไม่ส่งเสียงมาเลย ปิดเสียงไมค์อยู่ หรือเลือกไมค์ผิดตัว?".into(),
@@ -73,7 +76,7 @@ impl Phase {
         match self {
             Phase::Done => Some(Duration::from_millis(900)),
             Phase::NoSpeech | Phase::Cancelled => Some(Duration::from_millis(1200)),
-            Phase::Failed | Phase::Copied { .. } | Phase::MicLost | Phase::MicSilent => Some(Duration::from_millis(3500)),
+            Phase::Failed | Phase::Copied { .. } | Phase::FixCopied | Phase::MicLost | Phase::MicSilent => Some(Duration::from_millis(3500)),
             Phase::Ready
             | Phase::FileStarted
             | Phase::FileBusy
@@ -94,7 +97,7 @@ impl Phase {
             | Phase::ModelLoading
             | Phase::ModelDownloading => [1.0, 0.70, 0.25],
             Phase::Done | Phase::Ready | Phase::FileDone => [0.20, 0.84, 0.29],
-            Phase::Copied { .. } | Phase::MicLost | Phase::MicSilent => [1.0, 0.70, 0.25],
+            Phase::Copied { .. } | Phase::FixCopied | Phase::MicLost | Phase::MicSilent => [1.0, 0.70, 0.25],
             Phase::Failed => [1.0, 0.27, 0.23],
             _ => [0.6, 0.6, 0.62],
         }
