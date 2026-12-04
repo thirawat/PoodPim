@@ -45,6 +45,9 @@ const RECENT: usize = 10;
 
 /// A transcript in menu › Recent, with where it was unsure (never written anywhere).
 struct RecentText {
+    /// Tells it apart from the others: menu items keep this, not a place in the list, which
+    /// shifts when a transcript is added before the menu is rebuilt.
+    serial: u64,
     text: String,
     flags: Vec<crate::glow::Flag>,
 }
@@ -203,10 +206,12 @@ struct App {
     recent: std::collections::VecDeque<RecentText>,
     /// The Recent menu must be rebuilt (a transcript was added).
     recent_dirty: bool,
-    /// Recent menu entries: (Paste id, Fix a word id), in the order of `recent`.
-    recent_ids: Vec<(MenuId, MenuId)>,
-    /// Recent menu items that pick another reading: (item, recent index, flag index, option index).
-    recent_fixes: Vec<(MenuId, usize, usize, usize)>,
+    /// The serial of the next transcript kept in `recent`.
+    recent_serial: u64,
+    /// Recent menu entries: (Paste id, Fix a word id, the transcript's serial).
+    recent_ids: Vec<(MenuId, MenuId, u64)>,
+    /// Recent menu items that pick another reading: (item, transcript serial, flag index, option index).
+    recent_fixes: Vec<(MenuId, u64, usize, usize)>,
     recent_entries: Vec<Submenu>,
     /// The Settings window, while open.
     settings: Option<crate::settings::SettingsWindow>,
@@ -442,6 +447,7 @@ pub fn run() -> Result<()> {
         last_text: String::new(),
         recent: Default::default(),
         recent_dirty: false,
+        recent_serial: 0,
         recent_ids: Vec::new(),
         recent_fixes: Vec::new(),
         recent_entries: Vec::new(),
@@ -575,17 +581,21 @@ pub fn run() -> Result<()> {
                         return;
                     } else if id == ui.settings.id() {
                         app.want_settings = true;
-                    } else if let Some(&(_, ri, fi, oi)) = app.recent_fixes.iter().find(|(m, ..)| m == id) {
-                        app.pick_fix(ri, fi, oi);
-                    } else if let Some(k) = app.recent_ids.iter().position(|(p, f)| p == id || f == id) {
-                        let text = app.recent[k].text.clone();
-                        if app.recent_ids[k].0 == *id {
-                            app.glow_pill.clear(); // the glow follows only a dictation's own delivery
-                            if let phase @ Phase::Copied { .. } = app.paste(text) {
-                                app.overlay.set(phase);
+                    } else if let Some(&(_, serial, fi, oi)) = app.recent_fixes.iter().find(|(m, ..)| m == id) {
+                        app.pick_fix(serial, fi, oi);
+                    } else if let Some((paste, serial)) =
+                        app.recent_ids.iter().find(|(p, f, _)| p == id || f == id).map(|(p, _, s)| (p == id, *s))
+                    {
+                        // Nothing if it dropped out of Recent before the menu was rebuilt.
+                        if let Some(text) = app.recent.iter().find(|r| r.serial == serial).map(|r| r.text.clone()) {
+                            if paste {
+                                app.glow_pill.clear(); // the glow follows only a dictation's own delivery
+                                if let phase @ Phase::Copied { .. } = app.paste(text) {
+                                    app.overlay.set(phase);
+                                }
+                            } else {
+                                app.ask_correction(&text);
                             }
-                        } else {
-                            app.ask_correction(&text);
                         }
                     } else if id == ui.add_correction.id() {
                         let last = app.last_text.clone();
@@ -1028,7 +1038,8 @@ impl App {
                         eprintln!("Secure Input is on: not kept in Recent");
                     } else {
                         self.last_text = text.clone();
-                        self.recent.push_front(RecentText { text: text.clone(), flags });
+                        self.recent.push_front(RecentText { serial: self.recent_serial, text: text.clone(), flags });
+                        self.recent_serial += 1;
                         self.recent.truncate(RECENT);
                         self.recent_dirty = true;
                     }
@@ -1333,8 +1344,8 @@ impl App {
     /// A Recent pick: copy the transcript with the option in place, then, if it is safe to
     /// save and no dictation is under way, ask whether to remember it (a correction, and the
     /// term in My vocabulary if it has Latin letters).
-    fn pick_fix(&mut self, ri: usize, fi: usize, oi: usize) {
-        let Some(r) = self.recent.get(ri) else { return };
+    fn pick_fix(&mut self, serial: u64, fi: usize, oi: usize) {
+        let Some(r) = self.recent.iter().find(|r| r.serial == serial) else { return };
         let Some(f) = r.flags.get(fi) else { return };
         let Some(option) = f.options.get(oi).cloned() else { return };
         let heard = r.text[f.range.clone()].to_string();
@@ -2466,7 +2477,7 @@ impl App {
         }
         self.recent_ids.clear();
         self.recent_fixes.clear();
-        for (ri, r) in self.recent.iter().enumerate() {
+        for r in &self.recent {
             let text = &r.text;
             let label: String = if text.chars().count() > 40 { text.chars().take(40).chain("…".chars()).collect() } else { text.clone() };
             let entry = Submenu::new(label.replace('&', "&&"), true);
@@ -2477,7 +2488,7 @@ impl App {
                         break 'fixes;
                     }
                     let item = MenuItem::new(format!("{} → {}", &text[f.range.clone()], o).replace('&', "&&"), true, None);
-                    self.recent_fixes.push((item.id().clone(), ri, fi, oi));
+                    self.recent_fixes.push((item.id().clone(), r.serial, fi, oi));
                     items.push(item);
                 }
             }
@@ -2487,7 +2498,7 @@ impl App {
             all.extend([&paste as &dyn IsMenuItem, &fix]);
             let _ = entry.append_items(&all);
             let _ = menu.append(&entry);
-            self.recent_ids.push((paste.id().clone(), fix.id().clone()));
+            self.recent_ids.push((paste.id().clone(), fix.id().clone(), r.serial));
             self.recent_entries.push(entry);
         }
         menu.set_enabled(!self.recent.is_empty());
