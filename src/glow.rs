@@ -193,20 +193,47 @@ pub fn flags(text: &str, alternatives: &[String]) -> Vec<Flag> {
     out
 }
 
+/// Where `needle` is in `hay`, if it is there exactly once (overlapping copies count).
+fn once(hay: &str, needle: &str) -> Option<usize> {
+    let k = hay.find(needle)?;
+    let next = k + hay[k..].chars().next().map_or(1, char::len_utf8);
+    (!needle.is_empty() && !hay[next..].contains(needle)).then_some(k)
+}
+
 /// Flags computed on each part (its text after corrections, its flags), placed in `final_text`,
-/// the transcript the parts were joined into. A part found whole keeps its flags as they are.
-/// Otherwise each flag is looked for by its text with up to CONTEXT units on each side, and
-/// kept only if that is found exactly once after the previous part. A flag whose text changed
-/// is dropped: none is better than one in the wrong place.
+/// the transcript the parts were joined into, in order. A part found whole keeps its flags as
+/// they are: found right where the part before it ended, or else found exactly once after
+/// that. Otherwise each flag is looked for by its text with up to CONTEXT units on each side,
+/// and kept only if that is found exactly once after the previous part. A flag whose text
+/// changed is dropped: none is better than one in the wrong place.
 pub fn place(final_text: &str, parts: &[(String, Vec<Flag>)]) -> Vec<Flag> {
     let mut out = Vec::new();
+    // Nothing of the parts still to place is before `from`; `at_end`: the part before ended
+    // exactly there (every part so far was found whole), so the next one starts there too,
+    // after the space join_parts may put between them.
     let mut from = 0;
+    let mut at_end = true;
     for (part, part_flags) in parts {
-        if let Some(p) = final_text[from..].find(part.as_str()).map(|p| p + from) {
+        let start = if at_end && from > 0 && final_text[from..].starts_with(' ') { from + 1 } else { from };
+        let found = if at_end && final_text[start..].starts_with(part.as_str()) {
+            Some(start)
+        } else {
+            once(&final_text[from..], part).map(|p| p + from)
+        };
+        if let Some(p) = found {
             out.extend(part_flags.iter().map(|f| Flag { range: f.range.start + p..f.range.end + p, options: f.options.clone() }));
             from = p + part.len();
+            at_end = true;
             continue;
         }
+        // The part starts at `start` if the one before ended at `from`: what it has in common
+        // with the text there is its own, and the next part comes after that.
+        let own_end = if at_end {
+            start + part.chars().zip(final_text[start..].chars()).take_while(|(a, b)| a == b).map(|(a, _)| a.len_utf8()).sum::<usize>()
+        } else {
+            from
+        };
+        at_end = false;
         let u = units(part);
         for f in part_flags {
             let first = u.iter().position(|r| r.start == f.range.start).unwrap_or(0);
@@ -214,14 +241,13 @@ pub fn place(final_text: &str, parts: &[(String, Vec<Flag>)]) -> Vec<Flag> {
             let lo = u[first.saturating_sub(CONTEXT)].start;
             let hi = u[(last + CONTEXT).min(u.len() - 1)].end;
             let needle = &part[lo..hi];
-            let rest = &final_text[from..];
-            let mut hits = rest.match_indices(needle).map(|(k, _)| k + from);
-            if let (Some(k), None) = (hits.next(), hits.next()) {
-                let start = k + (f.range.start - lo);
-                out.push(Flag { range: start..start + f.range.len(), options: f.options.clone() });
-                from = start + f.range.len();
+            if let Some(k) = once(&final_text[from..], needle).map(|k| k + from) {
+                let at = k + (f.range.start - lo);
+                out.push(Flag { range: at..at + f.range.len(), options: f.options.clone() });
+                from = at + f.range.len();
             }
         }
+        from = from.max(own_end);
     }
     out
 }
@@ -388,6 +414,45 @@ mod tests {
         assert_eq!(f.len(), 1);
         // Finishing the joined text turned the number into digits: the flag can't be placed.
         assert!(place("ราคา 500 บาท", &[(part.to_string(), f)]).is_empty());
+    }
+
+    /// A flag on all of `part`, with one other reading.
+    fn whole(part: &str, option: &str) -> Vec<Flag> {
+        vec![Flag { range: 0..part.len(), options: vec![option.to_string()] }]
+    }
+
+    #[test]
+    fn place_never_puts_a_flag_on_an_earlier_copy_of_its_part() {
+        // The first part changed (its number became digits); the second part's "ครับ" is the last one.
+        let fin = "ครับ ผม 500 ครับ";
+        let placed = place(fin, &[("ครับ ผม ห้าร้อย".to_string(), Vec::new()), ("ครับ".to_string(), whole("ครับ", "คับ"))]);
+        assert!(placed.is_empty() || placed[0].range == (fin.rfind("ครับ").unwrap()..fin.len()), "{placed:?}");
+    }
+
+    #[test]
+    fn place_drops_a_flag_whose_part_is_found_more_than_once() {
+        // The first part changed at its start: where it ends is unknown, and "ครับ" is in it too.
+        let fin = "500 ครับ ผม ครับ";
+        let placed = place(fin, &[("ห้าร้อย ครับ ผม".to_string(), Vec::new()), ("ครับ".to_string(), whole("ครับ", "คับ"))]);
+        assert!(placed.is_empty(), "{placed:?}");
+    }
+
+    #[test]
+    fn place_keeps_a_flag_before_the_change_in_its_part() {
+        let part = "ลอง ดีพลอย ขึ้น prod ห้าร้อย";
+        let f = flags(part, &alts(&["ลอง deploy ขึ้น prod ห้าร้อย"]));
+        let fin = "ลอง ดีพลอย ขึ้น prod 500 ครับ";
+        let placed = place(fin, &[(part.to_string(), f), ("ครับ".to_string(), whole("ครับ", "คับ"))]);
+        let words: Vec<&str> = placed.iter().map(|f| &fin[f.range.clone()]).collect();
+        assert_eq!(words, ["ดีพลอย", "ครับ"]);
+    }
+
+    #[test]
+    fn place_puts_repeated_parts_in_order() {
+        let fin = "ครับ ครับ";
+        let placed = place(fin, &[("ครับ".to_string(), whole("ครับ", "คับ")), ("ครับ".to_string(), whole("ครับ", "คับ"))]);
+        let ranges: Vec<Range<usize>> = placed.into_iter().map(|f| f.range).collect();
+        assert_eq!(ranges, [0..fin.find(' ').unwrap(), fin.rfind("ครับ").unwrap()..fin.len()]);
     }
 
     #[test]
