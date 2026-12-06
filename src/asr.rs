@@ -409,9 +409,8 @@ impl OpenThaiAsr {
         let env_n = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let threads = env_n("POODPIM_ENC_THREADS", cores.min(4));
-        // The decoder is a small graph called once per piece: one thread, as in iApp's
-        // edge_onnx.py and asr-eval's prototype (lab/ot21).
-        let dec_threads = env_n("POODPIM_DEC_THREADS", 1);
+        // The decoder: measured on the tech clips (plan Task 12), 4 threads beat 1.
+        let dec_threads = env_n("POODPIM_DEC_THREADS", cores.min(4));
         let build = |path: std::path::PathBuf, threads: usize| -> Result<Session> {
             Session::builder(&env)?
                 // ort defaults to MaxEfficiency, which on macOS routes the model through CoreML;
