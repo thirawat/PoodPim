@@ -149,7 +149,7 @@ What a program needs to know:
 - **Progress and errors** go to stderr. The exit code is 1 if any file couldn't be read, or
   was read only partly; the other files are still done.
 - **Model:** the same as the app's, on this computer. It must be downloaded
-  (`poodpim download`). While it runs it uses about 0.5 GB of memory on top of the app.
+  (`poodpim download`). While it runs it uses about 0.4 GB of memory on top of the app.
 - **Your vocabulary** from the app is used. Your corrections aren't, unless you pass
   `--corrections <file>`; `poodpim config` shows where the file is.
 - `--thai-only`, `--no-digits` and `--no-vocabulary` match the app's settings; `--server`
@@ -170,7 +170,7 @@ What a program needs to know:
 |---|---|---|
 | Where | this computer | your team's own AWS account (Bangkok region) |
 | 6 s sentence | ~0.3 s | ~0.9 s · +13 s the first time after ~10 min unused |
-| Needs | the model (141 MB) and ~0.5 GB of memory | internet, a server URL and API key |
+| Needs | the model (141 MB) and ~0.4 GB of memory | internet, a server URL and API key |
 | Audio leaves the computer | no | yes, over HTTPS to your account |
 
 Setting up a server takes one command: [deploy/lambda/README.md](deploy/lambda/README.md).

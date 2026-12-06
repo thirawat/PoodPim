@@ -263,7 +263,7 @@ file is checked against its SHA-256 before use.
 
 | | Local | Serverless (AWS Lambda) |
 |---|---|---|
-| Where | this computer (~0.5 GB RAM) | Lambda in ap-southeast-7 (the same model) |
+| Where | this computer (~0.4 GB RAM) | Lambda in ap-southeast-7 (the same model) |
 | 6 s sentence | ~0.3 s | ~0.9 s warm · first use after ~10 min idle: +13 s cold start |
 | Needs | model download (141 MB) | internet, server URL + API key |
 | Audio leaves the machine | no | yes (HTTPS to your own AWS account) |
@@ -278,7 +278,7 @@ file is checked against its SHA-256 before use.
 
 ## Freeing memory when idle
 
-"Free memory when idle" (off by default) frees the local model (~0.5 GB) after 15 minutes
+"Free memory when idle" (off by default) frees the local model (~0.4 GB) after 15 minutes
 without dictation. The next press of the talk key records at once and loads the model while
 you speak (about 1–3 s), so only a short sentence waits a little longer.
 
