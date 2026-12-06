@@ -12,14 +12,24 @@ PoodPim (พูดพิมพ์) — พิมพ์ด้วยเสีย�
 
 ติดตั้ง
 -------
-วิธีง่ายที่สุด: เปิด PowerShell (กดปุ่ม Windows พิมพ์ PowerShell แล้วกด Enter)
+วิธีง่ายที่สุด: ดาวน์โหลดตัวติดตั้ง แล้วดับเบิลคลิก
+
+   https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-windows-setup.exe
+
+ถ้าขึ้นหน้าจอสีน้ำเงิน "Windows protected your PC" ให้กด "More info" แล้วกด "Run anyway"
+ตัวติดตั้งจะพาไปทีละขั้น ติดตั้ง สร้างทางลัดใน Start menu และเปิด PoodPim ให้เอง
+ถ้าเครื่องยังไม่มี Microsoft Visual C++ Runtime ตัวติดตั้งจะติดตั้งให้ (Windows จะถามสิทธิ์ ให้กด Yes)
+แล้วข้ามไปทำข้อ 3 ได้เลย
+
+หรือใช้คำสั่ง: เปิด PowerShell (กดปุ่ม Windows พิมพ์ PowerShell แล้วกด Enter)
 วางคำสั่งนี้แล้วกด Enter
 
    irm https://raw.githubusercontent.com/thirawat/PoodPim/main/install.ps1 | iex
 
 ระบบจะดาวน์โหลด ติดตั้ง สร้างทางลัดใน Start menu และเปิด PoodPim ให้เอง
 ไม่ขึ้นหน้าจอ "Windows protected your PC" แล้วข้ามไปทำข้อ 3 ได้เลย
-(ถ้าติดตั้งจากไฟล์ zip นี้ ให้เริ่มที่ข้อ 1)
+
+ถ้าติดตั้งจากไฟล์ zip นี้ ให้เริ่มที่ข้อ 1
 
 1. แตกไฟล์ zip ก่อน: คลิกขวาที่ไฟล์ zip › Extract All…
    (ห้ามเปิดจากในไฟล์ zip โดยตรง ไฟล์ทุกตัวในโฟลเดอร์ PoodPim ต้องอยู่ด้วยกัน)

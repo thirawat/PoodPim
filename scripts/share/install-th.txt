@@ -12,13 +12,24 @@ PoodPim (พูดพิมพ์) — พิมพ์ด้วยเสีย�
 
 ติดตั้ง
 -------
-วิธีง่ายที่สุด: เปิดแอป Terminal (กด ⌘ Space พิมพ์ Terminal แล้วกด Enter)
+วิธีง่ายที่สุด: ดาวน์โหลดตัวติดตั้ง แล้วดับเบิลคลิก
+
+   https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-mac.pkg
+
+macOS จะเตือนว่าตรวจสอบไฟล์ไม่ได้ ให้กด Done แล้วไปที่ System Settings › Privacy & Security
+เลื่อนลงล่างสุด กด "Open Anyway" ใส่รหัสผ่านเครื่อง แล้วกด Open
+ตัวติดตั้งจะพาไปทีละขั้น ติดตั้งลง Applications และเปิด PoodPim ให้เอง
+แล้วข้ามไปทำข้อ 3 ได้เลย
+
+หรือใช้คำสั่ง: เปิดแอป Terminal (กด ⌘ Space พิมพ์ Terminal แล้วกด Enter)
 วางคำสั่งนี้แล้วกด Enter
 
    curl -fsSL https://raw.githubusercontent.com/thirawat/PoodPim/main/install.sh | sh
 
 ระบบจะดาวน์โหลด ติดตั้งลง Applications และเปิด PoodPim ให้เอง ไม่ต้องกด Open Anyway
-แล้วข้ามไปทำข้อ 3 ได้เลย (ถ้าติดตั้งจากไฟล์ zip นี้ ให้เริ่มที่ข้อ 1)
+แล้วข้ามไปทำข้อ 3 ได้เลย
+
+ถ้าติดตั้งจากไฟล์ zip นี้ ให้เริ่มที่ข้อ 1
 
 1. ลาก PoodPim.app ไปไว้ในโฟลเดอร์ Applications
 
