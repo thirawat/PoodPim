@@ -1,0 +1,18 @@
+#!/bin/sh
+# PoodPim-mac.pkg, before PoodPim.app goes into /Applications (Installer runs this as root).
+# Quits a running PoodPim from /Applications or a ~/Applications (postinstall removes that
+# copy), and waits for it, like install.sh: asked to quit, then killed after 10 s.
+EXE='/Applications/PoodPim\.app/Contents/MacOS/poodpim'
+
+running() { pgrep -f "$EXE" >/dev/null 2>&1; }
+
+running || exit 0
+pkill -f "$EXE" || true
+i=0
+while running; do
+  i=$((i + 1))
+  [ "$i" -eq 20 ] && { pkill -KILL -f "$EXE" || true; }
+  [ "$i" -gt 40 ] && { echo "PoodPim did not quit" >&2; exit 1; }
+  sleep 0.5
+done
+exit 0

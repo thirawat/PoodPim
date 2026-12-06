@@ -1,0 +1,32 @@
+#!/bin/sh
+# PoodPim-mac.pkg, after PoodPim.app is in /Applications ($2). Installer runs this as root;
+# what follows is for the person at the screen (the console user):
+#   - the app becomes theirs: the updater (install.sh run by the app) and the uninstaller run
+#     as them and must be able to replace or delete it;
+#   - their ~/Applications/PoodPim.app goes, if it is PoodPim's (one copy only);
+#   - PoodPim opens through LaunchServices as them, so macOS asks about Accessibility and the
+#     microphone for PoodPim, not for Installer.
+# Nothing here fails the install: the app is in place already.
+APP="${2:-/Applications}/PoodPim.app"
+# The certificate every release is signed with: the same pin as install.sh.
+CERT_LEAF='H"1a848cc393eaa15e9d0a81fa246f02affa40ca52"'
+
+leaf() { codesign -d -r- "$1" 2>&1 | sed -n 's/.*certificate leaf = \(H"[0-9a-f]*"\).*/\1/p'; }
+
+# Installer doesn't quarantine what it writes; this is in case a future macOS does.
+xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
+
+USER_NAME=$(stat -f %Su /dev/console 2>/dev/null)
+case $USER_NAME in '' | root | loginwindow | _mbsetupuser) exit 0 ;; esac
+USER_ID=$(id -u "$USER_NAME" 2>/dev/null) || exit 0
+
+chown -R "$USER_NAME" "$APP" || true
+
+HOME_DIR=$(dscl . -read "/Users/$USER_NAME" NFSHomeDirectory 2>/dev/null | sed -n 's/^NFSHomeDirectory: //p')
+OLD=$HOME_DIR/Applications/PoodPim.app
+if [ -n "$HOME_DIR" ] && [ -d "$OLD" ] && [ ! -L "$OLD" ] && [ "$(leaf "$OLD")" = "$CERT_LEAF" ]; then
+  sudo -u "$USER_NAME" rm -rf "$OLD" || true
+fi
+
+launchctl asuser "$USER_ID" sudo -u "$USER_NAME" open "$APP" || true
+exit 0
