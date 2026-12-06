@@ -429,6 +429,7 @@ fn download() -> Result<()> {
         return Ok(());
     }
     out!("downloading to {}", dir.display());
+    out!("{}", model::LICENCE_NOTE);
     let last = std::cell::Cell::new(0u64);
     model::download(&dir, &|done, total| {
         let pct = (done * 100).checked_div(total).unwrap_or(0);

@@ -6,6 +6,12 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "desktop")]
 pub use download::{download, remote_sizes};
 
+/// The model's licence in one line, for the command line (`poodpim download`). The app's
+/// prompt has the same in Thai.
+pub const LICENCE_NOTE: &str = "The model is under the OpenThai Community License 1.0 (LICENSE in the model folder): \
+free to use, except that an organisation earning over USD 10 million a year needs an Enterprise License \
+from iApp (sale@iapp.co.th) to use it commercially.";
+
 /// The model files the app loads (OpenThai2.1 ASR Edge).
 pub const ENCODER: &str = "encoder.onnx";
 pub const DECODER: &str = "decoder_joint.onnx";
