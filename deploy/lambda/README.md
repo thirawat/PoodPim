@@ -91,7 +91,7 @@ With OpenThai2.0 the fp32 model (2.5 GB) took 32 s to fetch from S3, so the serv
 | Lambda | `<name>` (arm64, 4096 MB, timeout 120 s, /tmp 2048 MB), env `POODPIM_API_KEY`, `POODPIM_MODEL_S3` |
 | ECR repo | `<name>` (lifecycle: keep last 2 images) |
 | S3 bucket | `<name>-models-<account>-<region>`, prefix `openthai21-edge/` (private) |
-| IAM role | `<name>-lambda-role` (basic logs + read that S3 prefix; `model-read-openthai21` on functions moved from 2.0) |
+| IAM role | `<name>-lambda-role` (basic logs + read that S3 prefix; `model-read-openthai21` on roles that were there before setup.sh ran) |
 | API Gateway | HTTP API `<name>`, `$default` route/stage, throttled 5 rps, burst 10 |
 | Logs | `/aws/lambda/<name>`, 14-day retention |
 
