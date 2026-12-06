@@ -209,19 +209,24 @@ pub(super) const FILES: [(&str, &str, u64, &str); 6] = [
 ];
 /// Tries per file. Each try carries on from the bytes already saved.
 const ATTEMPTS: u32 = 6;
+/// Tries per file in all, however much each one gets: a server that sends a little and then
+/// drops the connection, again and again, can't keep a download going for ever.
+const MAX_TRIES: u32 = 100;
 /// No bytes for this long: the connection is stuck, start a new one (resuming).
 const STALL: Duration = Duration::from_secs(45);
 
 /// Downloads the model (141 MB). `progress(done_bytes, total_bytes)` is called as it goes.
 /// An interrupted download carries on where it stopped (also after quitting the app), and
-/// every file is checked against its SHA-256 before it is used.
+/// every file is checked against its SHA-256 before it is used. A file already there is
+/// checked too (about 0.5 s for the model, only here, never at start), and downloaded again
+/// if it was damaged on disk.
 pub fn download(dir: &Path, progress: &dyn Fn(u64, u64)) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     let total: u64 = FILES.iter().map(|f| f.2).sum();
     let mut done = 0u64;
     for (name, remote, size, sha) in FILES {
         let dest = dir.join(name);
-        if !(dest.is_file() && dest.metadata()?.len() == size) {
+        if !have_good_copy(&dest, size, sha)? {
             fetch(REPO_URL, remote, &dest, size, sha, &|n| progress(done + n, total))?;
         }
         done += size;
@@ -230,6 +235,52 @@ pub fn download(dir: &Path, progress: &dyn Fn(u64, u64)) -> Result<()> {
         return Err(anyhow!("model files missing after download in {}", dir.display()));
     }
     Ok(())
+}
+
+/// Whether `dest` is there whole, with the right SHA-256. One of the right size that isn't
+/// (damaged on disk after the download; every load would fail) is deleted.
+fn have_good_copy(dest: &Path, size: u64, sha256: &str) -> Result<bool> {
+    if !(dest.is_file() && dest.metadata()?.len() == size) {
+        return Ok(false);
+    }
+    if sha256_of(dest)? == sha256 {
+        return Ok(true);
+    }
+    eprintln!("{} is damaged: downloading it again", dest.display());
+    std::fs::remove_file(dest)?;
+    Ok(false)
+}
+
+/// When `fetch` stops trying.
+#[derive(Default)]
+struct Tries {
+    /// Tries in a row that got nothing (a try that saved some of the file sets it back to 1).
+    attempt: u32,
+    /// Whole copies with the wrong SHA-256.
+    damaged: u32,
+    /// All tries.
+    total: u32,
+}
+
+impl Tries {
+    fn go_on(&self) -> bool {
+        self.attempt < ATTEMPTS && self.damaged < 2 && self.total < MAX_TRIES
+    }
+
+    /// A try that failed. Tries that got some of the file (`progressed`) don't count against
+    /// ATTEMPTS: a connection that keeps dropping still gets there. They count against MAX_TRIES.
+    fn failed(&mut self, progressed: bool) {
+        self.total += 1;
+        self.attempt = if progressed { 1 } else { self.attempt + 1 };
+    }
+
+    /// A whole copy whose SHA-256 is wrong: it is downloaded once more from the start; a
+    /// second bad copy is an error.
+    fn damaged(&mut self) {
+        self.total += 1;
+        self.damaged += 1;
+        self.attempt += 1;
+    }
 }
 
 /// HTTP client using the OS TLS stack (Security.framework / SChannel): no C toolchain needed to cross-build.
@@ -260,13 +311,12 @@ fn remote_size(base: &str, file: &str) -> Result<u64> {
 fn fetch(base: &str, file: &str, dest: &Path, size: u64, sha256: &str, progress: &dyn Fn(u64)) -> Result<()> {
     let part = part_path(dest);
     let mut last_err = None;
-    let mut attempt = 0;
-    let mut damaged = 0;
+    let mut tries = Tries::default();
     let saved = || part.metadata().map(|m| m.len()).unwrap_or(0);
-    while attempt < ATTEMPTS && damaged < 2 {
+    while tries.go_on() {
         let before = saved();
-        if attempt > 0 {
-            let wait = Duration::from_secs(2u64 << attempt.min(4)); // 4, 8, 16, 32, 32 s
+        if tries.attempt > 0 {
+            let wait = Duration::from_secs(2u64 << tries.attempt.min(4)); // 4, 8, 16, 32, 32 s
             eprintln!("download {file}: retrying in {} s ({:#})", wait.as_secs(), last_err.as_ref().unwrap());
             std::thread::sleep(wait);
         }
@@ -277,17 +327,13 @@ fn fetch(base: &str, file: &str, dest: &Path, size: u64, sha256: &str, progress:
                     std::fs::rename(&part, dest)?;
                     return Ok(());
                 }
-                // Download it once more from the start; a second bad copy is an error.
                 let _ = std::fs::remove_file(&part);
-                damaged += 1;
+                tries.damaged();
                 last_err = Some(anyhow!("{file} is damaged (SHA-256 {got}, expected {sha256})"));
-                attempt += 1;
             }
             Err(e) => {
                 last_err = Some(e);
-                // Tries that got some of the file don't count: a connection that keeps
-                // dropping still gets there.
-                attempt = if saved() > before { 1 } else { attempt + 1 };
+                tries.failed(saved() > before);
             }
         }
     }
@@ -355,6 +401,56 @@ fn sha256_of(path: &Path) -> Result<String> {
         h.update(&buf[..k]);
     }
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_TRIES, Tries, have_good_copy, sha256_of};
+
+    #[test]
+    fn a_download_that_keeps_getting_somewhere_still_ends() {
+        let mut tries = Tries::default();
+        let mut n = 0;
+        while tries.go_on() {
+            tries.failed(true); // some bytes every time, never the whole file
+            n += 1;
+        }
+        assert_eq!(n, MAX_TRIES);
+    }
+
+    #[test]
+    fn tries_that_get_nowhere_end_sooner() {
+        let mut tries = Tries::default();
+        let mut n = 0;
+        while tries.go_on() {
+            tries.failed(false);
+            n += 1;
+        }
+        assert_eq!(n, super::ATTEMPTS);
+        let mut tries = Tries::default();
+        tries.damaged();
+        assert!(tries.go_on(), "one bad copy: once more");
+        tries.damaged();
+        assert!(!tries.go_on(), "a second bad copy is an error");
+    }
+
+    #[test]
+    fn a_file_of_the_right_size_is_checked_and_a_damaged_one_goes() {
+        let d = std::env::temp_dir().join(format!("poodpim-download-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("encoder.onnx");
+        std::fs::write(&f, b"good bytes").unwrap();
+        let sha = sha256_of(&f).unwrap();
+        assert!(have_good_copy(&f, 10, &sha).unwrap());
+        assert!(f.exists());
+        assert!(!have_good_copy(&f, 11, &sha).unwrap(), "another size: fetched again");
+        std::fs::write(&f, b"bad! bytes").unwrap(); // same size, damaged on disk
+        assert!(!have_good_copy(&f, 10, &sha).unwrap());
+        assert!(!f.exists(), "the damaged copy is deleted, so that it is downloaded again");
+        assert!(!have_good_copy(&f, 10, &sha).unwrap(), "not there");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
 }
 
