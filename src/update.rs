@@ -323,6 +323,55 @@ mod files {
             }
         }
     }
+
+    /// Deletes what it can (a file in use, like this run's log, stays). A link is removed as a
+    /// link and never followed: what it points to (a model moved to another drive, say) stays.
+    pub fn remove_all_you_can(path: &Path) {
+        let Ok(meta) = std::fs::symlink_metadata(path) else { return };
+        if is_link(&meta) {
+            // A link to a folder (Windows: also a junction) goes with remove_dir, others as files.
+            if std::fs::remove_dir(path).is_err() {
+                let _ = std::fs::remove_file(path);
+            }
+        } else if meta.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(path) {
+                for e in entries.flatten() {
+                    remove_all_you_can(&e.path());
+                }
+            }
+            let _ = std::fs::remove_dir(path);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    /// Empties the data folder `data` (settings, logs, OpenThai2.0's folder) and, with
+    /// `delete_model`, removes the model and the folder too; else the model's folder stays. If
+    /// `data` is a link (moved to another drive), what is in it goes through the link, then,
+    /// with `delete_model`, the link; links inside it are removed as links.
+    pub fn remove_data(data: &Path, delete_model: bool) {
+        if let Ok(entries) = std::fs::read_dir(data) {
+            for e in entries.flatten().filter(|e| delete_model || e.file_name() != crate::model::FOLDER) {
+                remove_all_you_can(&e.path());
+            }
+        }
+        if delete_model {
+            remove_all_you_can(data);
+        }
+    }
+
+    /// A symbolic link, or on Windows any reparse point (a junction is one).
+    fn is_link(meta: &std::fs::Metadata) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return true;
+            }
+        }
+        meta.file_type().is_symlink()
+    }
 }
 
 #[cfg(windows)]
@@ -374,25 +423,18 @@ mod win {
         }
         crate::platform::registry_delete_tree(UNINSTALL_KEY);
 
-        let data = crate::model::app_dir(dirs::config_dir());
-        if delete_model {
-            remove_all_you_can(&data);
-        } else if let Ok(entries) = std::fs::read_dir(&data) {
-            // Keep the model the user wants to keep; OpenThai2.0's folder is no use to any version now.
-            for e in entries.flatten().filter(|e| e.file_name() != crate::model::FOLDER) {
-                remove_all_you_can(&e.path());
-            }
-        }
+        super::files::remove_data(&crate::model::app_dir(dirs::config_dir()), delete_model);
         // %LOCALAPPDATA%\poodpim: the logs and the Settings window's WebView2 data.
         if let Some(local) = dirs::data_local_dir() {
-            remove_all_you_can(&crate::model::app_dir(Some(local)));
+            super::files::remove_all_you_can(&crate::model::app_dir(Some(local)));
         }
 
         let tmp = std::env::temp_dir();
         if let Ok(entries) = std::fs::read_dir(dir) {
             for e in entries.flatten() {
                 let p = e.path();
-                if std::fs::remove_file(&p).is_err() && std::fs::remove_dir_all(&p).is_err() {
+                super::files::remove_all_you_can(&p);
+                if std::fs::symlink_metadata(&p).is_ok() {
                     let name = format!("poodpim-removed-{}-{}", std::process::id(), e.file_name().to_string_lossy());
                     let _ = std::fs::rename(&p, tmp.join(name));
                 }
@@ -400,20 +442,6 @@ mod win {
         }
         std::fs::remove_dir(dir).with_context(|| format!("{} could not be removed completely", dir.display()))?;
         Ok(())
-    }
-
-    /// Deletes what it can (a file in use, like this run's log, stays).
-    fn remove_all_you_can(path: &Path) {
-        if path.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(path) {
-                for e in entries.flatten() {
-                    remove_all_you_can(&e.path());
-                }
-            }
-            let _ = std::fs::remove_dir(path);
-        } else {
-            let _ = std::fs::remove_file(path);
-        }
     }
 }
 
@@ -475,6 +503,58 @@ mod tests {
         assert!(files::put_in_place(&zip, &dir).is_err());
         assert!(!dir.parent().unwrap().parent().unwrap().join("evil.txt").exists());
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_removes_links_but_never_what_they_point_to() {
+        use std::os::unix::fs::symlink;
+        let root = scratch("links");
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("inner")).unwrap();
+        std::fs::write(elsewhere.join("encoder.onnx"), "model").unwrap();
+        std::fs::write(elsewhere.join("inner/file"), "x").unwrap();
+        let data = root.join("poodpim");
+        std::fs::create_dir_all(data.join("sub")).unwrap();
+        std::fs::write(data.join("config.json"), "{}").unwrap();
+        symlink(&elsewhere, data.join("openthai-asr")).unwrap();
+        symlink(elsewhere.join("encoder.onnx"), data.join("sub/linked-file")).unwrap();
+        // The data folder itself a link: only the link goes.
+        let linked_data = root.join("linked-data");
+        symlink(&elsewhere, &linked_data).unwrap();
+
+        files::remove_all_you_can(&data);
+        files::remove_all_you_can(&linked_data);
+
+        assert!(std::fs::symlink_metadata(&data).is_err(), "the data folder is gone");
+        assert!(std::fs::symlink_metadata(&linked_data).is_err(), "the link is gone");
+        assert_eq!(std::fs::read_to_string(elsewhere.join("encoder.onnx")).unwrap(), "model");
+        assert_eq!(std::fs::read_to_string(elsewhere.join("inner/file")).unwrap(), "x");
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_empties_a_linked_data_folder_through_the_link() {
+        use std::os::unix::fs::symlink;
+        let root = scratch("linked-data");
+        let target = root.join("drive/poodpim");
+        std::fs::create_dir_all(target.join(crate::model::FOLDER)).unwrap();
+        std::fs::write(target.join(crate::model::FOLDER).join("encoder.onnx"), "model").unwrap();
+        std::fs::write(target.join("config.json"), "{}").unwrap();
+        let data = root.join("poodpim");
+        symlink(&target, &data).unwrap();
+
+        files::remove_data(&data, false);
+        assert!(!target.join("config.json").exists(), "the settings go");
+        assert!(target.join(crate::model::FOLDER).join("encoder.onnx").exists(), "the model stays");
+        assert!(std::fs::symlink_metadata(&data).is_ok(), "the link stays with the model");
+
+        files::remove_data(&data, true);
+        assert!(std::fs::symlink_metadata(&data).is_err(), "the link goes");
+        assert!(target.is_dir(), "the folder it pointed to stays");
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0, "empty");
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
     /// Downloads the real v1.0.1 Windows zip: `cargo test -- --ignored`.
