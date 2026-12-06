@@ -195,6 +195,10 @@ struct Hyp {
     tokens: Vec<usize>,
     /// The encoder frame (80 ms) each token was emitted on.
     frames: Vec<u32>,
+    /// The encoder frame this hypothesis is on.
+    t: u32,
+    /// Pieces emitted on frame `t` so far.
+    sym: usize,
     last: i32,
     s1: Vec<f32>,
     s2: Vec<f32>,
@@ -295,52 +299,71 @@ fn log_add(a: f32, b: f32) -> f32 {
     hi + (1.0 + (lo - hi).exp()).ln()
 }
 
-/// The `n`th best plain score among `hyps`: -inf if there are fewer, +inf if `n` is 0 (no
-/// reserve, so no hypothesis is kept for its plain score).
-fn nth_best_plain(hyps: &[Hyp], n: usize) -> f32 {
-    if n == 0 || hyps.len() < n {
-        return if n == 0 { f32::INFINITY } else { f32::NEG_INFINITY };
-    }
-    let mut p: Vec<f32> = hyps.iter().map(|h| h.plain).collect();
-    p.sort_by(|a, b| b.total_cmp(a));
-    p[n - 1]
+fn log_softmax(v: &[f32]) -> Vec<f32> {
+    let max = v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let lse = max + v.iter().map(|&x| (x - max).exp()).sum::<f32>().ln();
+    v.iter().map(|&x| x - lse).collect()
 }
 
-/// Hypotheses with the same text are one (scores log-added). Keeps the best `beam` by score,
-/// plus any of the best `reserve` by `plain` score that missed the cut; best score first.
-///
-/// The reserve is there because the hotword bonus is earned piece by piece and only taken back
-/// when a match fails: by then, hypotheses chasing English words could have pushed every
-/// other one out of a small beam, and the speech they replaced was lost ("…ดูก่อนแล้วค่อยเขียน
-/// โค้ด…" decoded as "Cwindows"). The reserve keeps the model's own best reading alive.
-fn merge_and_prune(mut hyps: Vec<Hyp>, beam: usize, reserve: usize) -> Vec<Hyp> {
-    hyps.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let mut all: Vec<Hyp> = Vec::with_capacity(hyps.len());
-    for h in hyps {
-        if let Some(m) = all.iter_mut().find(|m| m.tokens == h.tokens) {
-            m.score = log_add(m.score, h.score);
-            m.plain = log_add(m.plain, h.plain);
-        } else {
-            all.push(h);
+/// The indices of the `k` largest values, largest first (the earlier of equal ones first).
+fn top_k(values: &[f32], k: usize) -> Vec<usize> {
+    if k == 0 {
+        return Vec::new();
+    }
+    let mut top: Vec<(usize, f32)> = Vec::with_capacity(k + 1);
+    for (i, &v) in values.iter().enumerate() {
+        if top.len() < k || v > top[top.len() - 1].1 {
+            let pos = top.iter().position(|&(_, x)| v > x).unwrap_or(top.len());
+            top.insert(pos, (i, v));
+            top.truncate(k);
         }
     }
-    if all.len() <= beam {
-        return all;
+    top.into_iter().map(|(i, _)| i).collect()
+}
+
+/// Hypotheses with the same pieces (and, `by_frame`, on the same frame) are one: their scores
+/// are log-added and the rest of the best one is kept. Best score first.
+fn merge(mut hyps: Vec<Hyp>, by_frame: bool) -> Vec<Hyp> {
+    hyps.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let mut out: Vec<Hyp> = Vec::with_capacity(hyps.len());
+    for h in hyps {
+        match out.iter_mut().find(|m| m.tokens == h.tokens && (!by_frame || m.t == h.t)) {
+            Some(m) => {
+                m.score = log_add(m.score, h.score);
+                m.plain = log_add(m.plain, h.plain);
+            }
+            None => out.push(h),
+        }
     }
-    let mut rest = all.split_off(beam);
+    out.sort_by(|a, b| b.score.total_cmp(&a.score));
+    out
+}
+
+/// `hyps`, best first, cut to the best `beam` by score plus any of the best `reserve` by
+/// `plain` score that missed the cut; best score first.
+///
+/// The reserve is there because the hotword bonus is earned piece by piece and only taken back
+/// when a match fails. By then, hypotheses chasing English words could have pushed every other
+/// one out of a small beam, and the speech they replaced was lost: with OpenThai2.0,
+/// "…ดูก่อนแล้วค่อยเขียนโค้ด…" was decoded as "Cwindows". The reserve keeps the model's own
+/// best reading alive.
+fn prune(mut hyps: Vec<Hyp>, beam: usize, reserve: usize) -> Vec<Hyp> {
+    if hyps.len() <= beam {
+        return hyps;
+    }
+    let mut rest = hyps.split_off(beam);
     if reserve > 0 {
-        // The best `reserve` by plain score overall: those not in the beam already join it.
-        let mut plains: Vec<f32> = all.iter().chain(rest.iter()).map(|h| h.plain).collect();
+        let mut plains: Vec<f32> = hyps.iter().chain(rest.iter()).map(|h| h.plain).collect();
         plains.sort_by(|a, b| b.total_cmp(a));
         let cut = plains[reserve.min(plains.len()) - 1];
-        let kept = all.iter().filter(|h| h.plain >= cut).count();
+        let kept = hyps.iter().filter(|h| h.plain >= cut).count();
+        rest.retain(|h| h.plain >= cut);
         rest.sort_by(|a, b| b.plain.total_cmp(&a.plain));
         rest.truncate(reserve.saturating_sub(kept));
-        rest.retain(|h| h.plain >= cut);
-        rest.sort_by(|a, b| b.score.total_cmp(&a.score));
-        all.append(&mut rest);
+        hyps.append(&mut rest);
+        hyps.sort_by(|a, b| b.score.total_cmp(&a.score));
     }
-    all
+    hyps
 }
 
 /// ONNX Runtime allows one environment per process, so every load shares this one. (Building
@@ -363,7 +386,8 @@ pub struct OpenThaiAsr {
     decoder: Session,
     tokens: Vec<String>,
     blank: usize,
-    /// Beam search settings (tuned on tools/asr-eval; env overrides for tuning only).
+    /// Beam search settings (see load_with; env overrides for tuning only). Each emitted piece
+    /// earns -`beam_blank_bias`.
     beam: usize,
     reserve: usize,
     bonus: f32,
@@ -412,19 +436,17 @@ impl OpenThaiAsr {
         if check.out.iter().any(|v| !v.is_finite()) {
             return Err(anyhow!("{} gave non-finite scores", crate::model::DECODER));
         }
-        // Tuned on two sets: tools/asr-eval (fast Thai/English tech podcast) and ten dev
-        // sentences in a user's own voice. Beam 6 with a 2.0 bonus per hotword piece found the
-        // most English terms in that voice (50% vs 39% with beam 4 / 1.5) with fewer wrong
-        // Latin words, and more on the podcast (63% vs 59%) at the same CER; beams of 8-12 or
-        // bigger bonuses found a few more words but put in more wrong ones. Decoding takes
-        // about 1.8x as long as with beam 4. A reserve of 2 (see merge_and_prune) lowered CER
-        // on both sets (tech 24.0 -> 23.2%, BA 26.0 -> 24.9%) and found more English words
-        // (63.0 -> 65.2%, 50.0 -> 51.2%) at no measurable cost; 3 did worse, and beams of 8 or
-        // 12 without it less well. The variables are for re-tuning, not for users.
+        // Beam search settings, measured with asr-eval's prototype of this decoder (lab/ot21,
+        // RESULTS.md; CER after the app's clean-up on the user's recordings / tech / BA). Beam 6
+        // with a bonus of 1.0 per hotword piece gave 10.73 / 23.65 / 24.69%, against greedy's
+        // 13.71 / 23.86 / 24.71%. A bonus of 2.0 (OpenThai2.0's) pulled in terms that weren't
+        // said (13.23 / 25.14 / 26.76%), and a preference for emitting (2.0's blank bias of -0.5)
+        // made every set worse. Beam 8 gained little for a third more time. The reserve of 2 is
+        // explained at `prune`. The variables are for re-tuning, not for users.
         let envf = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
         let beam = env_n("POODPIM_BEAM", 6);
-        let bonus = envf("POODPIM_BONUS", 2.0);
-        let beam_blank_bias = envf("POODPIM_BEAM_BLANK_BIAS", -0.5);
+        let bonus = envf("POODPIM_BONUS", 1.0);
+        let beam_blank_bias = envf("POODPIM_BEAM_BLANK_BIAS", 0.0);
         let reserve = env_n("POODPIM_BEAM_RESERVE", 2);
         let pause_frames = env_n("POODPIM_PAUSE_FRAMES", PAUSE_FRAMES as usize) as u32;
         let mut asr = Self { _env: env, encoder, decoder, tokens, blank, beam, reserve, bonus, beam_blank_bias, pause_frames };
@@ -466,14 +488,12 @@ impl OpenThaiAsr {
         let short = audio.len() < 2 * SAMPLE_RATE as usize;
         let quiet = if self.pause_frames > 0 { crate::segment::quiet_frames(audio, SAMPLE_RATE as usize) } else { Vec::new() };
         let (ids, at, alternatives) = if self.beam > 0 && !short && mixed_english && !vocabulary.is_empty() {
-            let hyps = self.beam_search_all(&encoded, frames, self.beam, self.beam_blank_bias, vocabulary)?;
-            // The greedy reading among the alternatives: its own pass over the same frames.
-            let alternatives = if with_alternatives {
-                let mut r = Rider::new(self.blank, GREEDY_BLANK_BIAS);
-                self.ride_until(&encoded, frames, &mut r, frames)?;
-                self.alternatives(&hyps, r, &quiet, vocabulary)
-            } else {
-                Vec::new()
+            // The greedy reading among the alternatives rides along in the beam's decoder calls.
+            let mut rider = with_alternatives.then(|| Rider::new(self.blank, GREEDY_BLANK_BIAS));
+            let hyps = self.beam_search(&encoded, frames, vocabulary, rider.as_mut())?;
+            let alternatives = match rider {
+                Some(r) => self.alternatives(&hyps, r, &quiet, vocabulary),
+                None => Vec::new(),
             };
             let (ids, at) = hyps.into_iter().next().map(|h| (h.tokens, h.frames)).unwrap_or_default();
             (ids, at, alternatives)
@@ -522,7 +542,7 @@ impl OpenThaiAsr {
     /// as (text, score with hotword bonus, score of the model alone). Text as `transcribe` gives.
     pub fn nbest(&mut self, audio: &[f32], vocabulary: &Hotwords) -> Result<Vec<(String, f32, f32)>> {
         let (encoded, frames, _) = self.encode(audio)?;
-        let hyps = self.beam_search_all(&encoded, frames, self.beam, self.beam_blank_bias, vocabulary)?;
+        let hyps = self.beam_search(&encoded, frames, vocabulary, None)?;
         let quiet = if self.pause_frames > 0 { crate::segment::quiet_frames(audio, SAMPLE_RATE as usize) } else { Vec::new() };
         Ok(hyps.into_iter().map(|h| (self.detokenize(&h.tokens, &h.frames, &quiet, vocabulary), h.score, h.plain)).collect())
     }
@@ -543,13 +563,33 @@ impl OpenThaiAsr {
         Ok(())
     }
 
-    /// Beam search over the decoder with hotword biasing, one frame at a time. Every
-    /// hypothesis left at the end, best first (an unfinished hotword match doesn't count).
-    fn beam_search_all(&mut self, enc: &[f32], frames: usize, beam: usize, blank_bias: f32, hw: &Hotwords) -> Result<Vec<Hyp>> {
-        const BEAM_SYMBOLS_PER_FRAME: usize = 3;
-        let mut hyps = vec![Hyp {
+    /// TDT beam search with hotword boosting, as asr-eval's prototype (lab/ot21/ot21.py
+    /// `_beam`). Every hypothesis carries its frame. Each step expands all live hypotheses on
+    /// the earliest frame in one batched decoder call. Scores are the log-softmax of the token
+    /// logits plus the log-softmax of the duration logits:
+    /// - a blank moves a hypothesis on by its best duration of 1 or more;
+    /// - each of the `beam` best pieces is emitted with its best duration, 0 included; 0 keeps
+    ///   it on the frame, with at most MAX_SYMBOLS_PER_FRAME pieces there.
+    ///
+    /// Each piece that continues a hotword earns `bonus` (withdrawn if the match fails), and
+    /// each emitted piece earns −`beam_blank_bias`. The same pieces on the same frame merge,
+    /// and each frame keeps `beam` + `reserve` (`prune`). A hypothesis at or past the last
+    /// frame is finished.
+    ///
+    /// Returns every finished hypothesis, best first; an unfinished hotword match doesn't
+    /// count. If `rider` is given, it is decoded greedily over the same frames along the way,
+    /// taking its steps from the beam's rows where they match.
+    fn beam_search(&mut self, enc: &[f32], frames: usize, hw: &Hotwords, mut rider: Option<&mut Rider>) -> Result<Vec<Hyp>> {
+        if frames == 0 {
+            return Ok(Vec::new());
+        }
+        let (beam, reserve, bonus, emit_bonus) = (self.beam, self.reserve, self.bonus, -self.beam_blank_bias);
+        let end = frames as u32;
+        let mut live = vec![Hyp {
             tokens: Vec::new(),
             frames: Vec::new(),
+            t: 0,
+            sym: 0,
             last: self.blank as i32,
             s1: vec![0.0; STATE_LEN],
             s2: vec![0.0; STATE_LEN],
@@ -557,73 +597,90 @@ impl OpenThaiAsr {
             plain: 0.0,
             ctx: Default::default(),
         }];
-        for t in 0..frames {
-            let frame = &enc[t * ENC_DIM..(t + 1) * ENC_DIM];
-            let mut ended: Vec<Hyp> = Vec::with_capacity(beam * 2);
-            let mut active = std::mem::take(&mut hyps);
-            for round in 0..BEAM_SYMBOLS_PER_FRAME {
-                if active.is_empty() {
-                    break;
+        let mut done: Vec<Hyp> = Vec::new();
+        while !live.is_empty() {
+            let t = live.iter().map(|h| h.t).min().unwrap_or(end);
+            let ti = t as usize;
+            let (group, rest): (Vec<Hyp>, Vec<Hyp>) = live.into_iter().partition(|h| h.t == t);
+            // The rider catches up alone to this frame, then rides on a row with its pieces.
+            if let Some(r) = rider.as_deref_mut() {
+                self.ride_until(enc, frames, r, ti)?;
+            }
+            let ride = rider.as_deref_mut().filter(|r| r.t == t).and_then(|r| {
+                let i = group.iter().position(|h| h.tokens == r.tokens)?;
+                Some((r, i))
+            });
+            let s = {
+                let rows: Vec<(i32, &[f32], &[f32])> = group.iter().map(|h| (h.last, &h.s1[..], &h.s2[..])).collect();
+                self.step(&enc[ti * ENC_DIM..(ti + 1) * ENC_DIM], &rows)?
+            };
+            if let Some((r, i)) = ride {
+                r.take(s.tokens(i), s.durations(i), self.blank, s.s1(i), s.s2(i));
+            }
+            let mut pool = rest;
+            for (i, h) in group.into_iter().enumerate() {
+                let lt = log_softmax(s.tokens(i));
+                let ld = log_softmax(s.durations(i));
+                let mut emits = Vec::new();
+                if h.sym < MAX_SYMBOLS_PER_FRAME {
+                    let jt = argmax(&ld);
+                    let dt = DURATIONS[jt];
+                    for k in top_k(&lt[..self.blank], beam) {
+                        let (ctx, delta) = hw.advance(h.ctx, &self.tokens[k], bonus);
+                        let sc = lt[k] + ld[jt] + emit_bonus;
+                        let mut tokens = h.tokens.clone();
+                        tokens.push(k);
+                        let mut at = h.frames.clone();
+                        at.push(t);
+                        emits.push(Hyp {
+                            tokens,
+                            frames: at,
+                            t: t + dt,
+                            sym: if dt == 0 { h.sym + 1 } else { 0 },
+                            last: k as i32,
+                            s1: s.s1(i).to_vec(),
+                            s2: s.s2(i).to_vec(),
+                            score: h.score + sc + delta,
+                            plain: h.plain + sc,
+                            ctx,
+                        });
+                    }
                 }
-                let expanded = self.expand(frame, t as u32, &active, beam, blank_bias, hw)?;
-                let mut going_on = Vec::new();
-                for (h, emitted) in expanded {
-                    if emitted { going_on.push(h) } else { ended.push(h) }
-                }
-                ended = merge_and_prune(ended, beam, self.reserve);
-                let floor = if ended.len() >= beam { ended[beam - 1].score } else { f32::NEG_INFINITY };
-                let plain_floor = nth_best_plain(&ended, self.reserve);
-                going_on.retain(|h| h.score > floor || h.plain > plain_floor);
-                active = merge_and_prune(going_on, beam, self.reserve);
-                if round + 1 == BEAM_SYMBOLS_PER_FRAME {
-                    ended.append(&mut active);
+                // Blank: the best duration of 1 or more (same pieces, same state).
+                let j = 1 + argmax(&ld[1..]);
+                let sb = lt[self.blank] + ld[j];
+                pool.push(Hyp { t: t + DURATIONS[j], sym: 0, score: h.score + sb, plain: h.plain + sb, ..h });
+                pool.append(&mut emits);
+            }
+            let (finished, going): (Vec<Hyp>, Vec<Hyp>) = pool.into_iter().partition(|h| h.t >= end);
+            done.extend(finished);
+            // Merge on (pieces, frame); prune each frame on its own, frames in order of first
+            // appearance (as the prototype's dict).
+            let merged = merge(going, true);
+            let mut order: Vec<u32> = Vec::new();
+            for h in &merged {
+                if !order.contains(&h.t) {
+                    order.push(h.t);
                 }
             }
-            hyps = merge_and_prune(ended, beam, self.reserve);
+            let mut left = merged;
+            live = Vec::with_capacity(left.len());
+            for ft in order {
+                let (same, other): (Vec<Hyp>, Vec<Hyp>) = left.into_iter().partition(|h| h.t == ft);
+                left = other;
+                live.extend(prune(same, beam, reserve));
+            }
+            done = prune(merge(done, false), beam, reserve);
         }
-        for h in &mut hyps {
+        if let Some(r) = rider {
+            self.ride_until(enc, frames, r, frames)?;
+        }
+        // An unfinished hotword match doesn't count.
+        for h in &mut done {
             h.score -= hw.pending(h.ctx);
         }
-        hyps.sort_by(|a, b| b.score.total_cmp(&a.score));
-        Ok(hyps)
-    }
-
-    /// One decoder call for all `hyps` on `frame`: for each, the blank extension (emitted =
-    /// false) and the `beam` best pieces (emitted = true, new state).
-    fn expand(&mut self, frame: &[f32], t: u32, hyps: &[Hyp], beam: usize, blank_bias: f32, hw: &Hotwords) -> Result<Vec<(Hyp, bool)>> {
-        let s = {
-            let rows: Vec<(i32, &[f32], &[f32])> = hyps.iter().map(|h| (h.last, &h.s1[..], &h.s2[..])).collect();
-            self.step(frame, &rows)?
-        };
-        let mut out = Vec::with_capacity(hyps.len() * (beam + 1));
-        for (i, h) in hyps.iter().enumerate() {
-            let logits = s.tokens(i);
-            let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let lse = max + logits.iter().map(|&v| (v - max).exp()).sum::<f32>().ln();
-            let mut stay = h.clone();
-            stay.score += logits[self.blank] - lse;
-            stay.plain += logits[self.blank] - lse;
-            out.push((stay, false));
-            let mut top: Vec<(usize, f32)> = Vec::with_capacity(beam + 1);
-            for (k, &v) in logits.iter().enumerate() {
-                if k != self.blank && (top.len() < beam || v > top[top.len() - 1].1) {
-                    let pos = top.iter().position(|&(_, x)| v > x).unwrap_or(top.len());
-                    top.insert(pos, (k, v));
-                    top.truncate(beam);
-                }
-            }
-            for (k, v) in top {
-                let (ctx, delta) = hw.advance(h.ctx, &self.tokens[k], self.bonus);
-                let mut tokens = h.tokens.clone();
-                tokens.push(k);
-                let mut frames = h.frames.clone();
-                frames.push(t);
-                let plain = h.plain + v - lse - blank_bias;
-                let score = h.score + v - lse - blank_bias + delta;
-                out.push((Hyp { tokens, frames, last: k as i32, s1: s.s1(i).to_vec(), s2: s.s2(i).to_vec(), score, plain, ctx }, true));
-            }
-        }
-        Ok(out)
+        done.sort_by(|a, b| b.score.total_cmp(&a.score));
+        Ok(done)
     }
 
     /// Token pieces to text. A pause between two Thai pieces becomes a space (Thai marks the end
@@ -655,27 +712,97 @@ impl OpenThaiAsr {
 mod tests {
     use super::*;
 
-    fn hyp(tokens: &[usize], score: f32, plain: f32) -> Hyp {
-        Hyp { tokens: tokens.to_vec(), frames: vec![0; tokens.len()], last: 0, s1: Vec::new(), s2: Vec::new(), score, plain, ctx: Default::default() }
+    fn hyp(tokens: &[usize], t: u32, score: f32, plain: f32) -> Hyp {
+        Hyp {
+            tokens: tokens.to_vec(),
+            frames: vec![0; tokens.len()],
+            t,
+            sym: 0,
+            last: 0,
+            s1: Vec::new(),
+            s2: Vec::new(),
+            score,
+            plain,
+            ctx: Default::default(),
+        }
+    }
+
+    fn firsts(v: &[Hyp]) -> Vec<usize> {
+        v.iter().map(|h| h.tokens[0]).collect()
+    }
+
+    #[test]
+    fn same_pieces_on_the_same_frame_merge_by_log_add() {
+        let out = merge(vec![hyp(&[1], 4, -0.5, -0.5), hyp(&[1], 3, -1.0, -1.0), hyp(&[1], 3, -1.0, -1.0)], true);
+        assert_eq!(out.len(), 2);
+        let m = out.iter().find(|h| h.t == 3).unwrap();
+        assert!((m.score - (-1.0 + 2f32.ln())).abs() < 1e-5 && (m.plain - m.score).abs() < 1e-5);
+        assert_eq!(out[0].t, 3, "the merged one (-0.31) now beats -0.5: best first");
+        let done = merge(vec![hyp(&[1], 3, -1.0, -1.0), hyp(&[1], 4, -0.5, -0.5)], false);
+        assert_eq!(done.len(), 1, "finished hypotheses merge on their pieces alone");
+    }
+
+    #[test]
+    fn prune_keeps_the_best_and_the_reserve_by_plain_score() {
+        // The prototype's test_beam.py.
+        let hs = vec![hyp(&[1], 0, -1.0, -9.0), hyp(&[2], 0, -2.0, -8.0), hyp(&[3], 0, -3.0, -0.5), hyp(&[4], 0, -4.0, -0.6)];
+        assert_eq!(firsts(&prune(hs, 2, 1)), [1, 2, 3]);
     }
 
     #[test]
     fn the_reserve_keeps_the_best_reading_without_hotwords() {
         // Three hypotheses inflated by unfinished hotword matches, and the model's own best.
-        let hyps = || vec![hyp(&[1], -1.0, -9.0), hyp(&[2], -2.0, -9.0), hyp(&[3], -3.0, -9.0), hyp(&[4], -4.0, -2.0)];
-        let ids = |v: Vec<Hyp>| v.into_iter().map(|h| h.tokens[0]).collect::<Vec<_>>();
-        assert_eq!(ids(merge_and_prune(hyps(), 2, 0)), [1, 2]);
-        assert_eq!(ids(merge_and_prune(hyps(), 2, 1)), [1, 2, 4]);
+        let hyps = || vec![hyp(&[1], 0, -1.0, -9.0), hyp(&[2], 0, -2.0, -9.0), hyp(&[3], 0, -3.0, -9.0), hyp(&[4], 0, -4.0, -2.0)];
+        assert_eq!(firsts(&prune(hyps(), 2, 0)), [1, 2]);
+        assert_eq!(firsts(&prune(hyps(), 2, 1)), [1, 2, 4]);
         // The model's best already in the beam: nothing added.
-        let plain_best_first = vec![hyp(&[1], -1.0, -1.0), hyp(&[2], -2.0, -9.0), hyp(&[3], -3.0, -3.0)];
-        assert_eq!(ids(merge_and_prune(plain_best_first, 2, 1)), [1, 2]);
+        let plain_best_first = vec![hyp(&[1], 0, -1.0, -1.0), hyp(&[2], 0, -2.0, -9.0), hyp(&[3], 0, -3.0, -3.0)];
+        assert_eq!(firsts(&prune(plain_best_first, 2, 1)), [1, 2]);
     }
 
     #[test]
-    fn same_text_is_merged_before_pruning() {
-        let v = merge_and_prune(vec![hyp(&[1], -1.0, -1.0), hyp(&[1], -1.0, -1.0), hyp(&[2], -1.5, -1.5)], 1, 0);
-        assert_eq!(v.len(), 1);
-        assert!((v[0].score - (-1.0 + 2f32.ln())).abs() < 1e-5 && (v[0].plain - v[0].score).abs() < 1e-5);
+    fn top_k_is_best_first() {
+        assert_eq!(top_k(&[0.1, 0.9, 0.5, 0.7], 2), [1, 3]);
+        assert_eq!(top_k(&[0.1, 0.9], 5), [1, 0]);
+        assert!(top_k(&[0.1], 0).is_empty());
+    }
+
+    #[test]
+    fn log_softmax_is_a_distribution() {
+        let l = log_softmax(&[1.0, 2.0, 3.0]);
+        assert!((l.iter().map(|v| v.exp()).sum::<f32>() - 1.0).abs() < 1e-6);
+    }
+
+    /// asr-eval's 16 kHz WAV copies of the user's recordings (what the prototype read).
+    fn clip(name: &str) -> Vec<f32> {
+        let p = format!("/Volumes/TEN-SSD/Mac-Offload/asr-eval/clips-mine/{name}.wav");
+        crate::audio::decode_wav(&std::fs::read(&p).unwrap_or_else(|e| panic!("{p}: {e}"))).unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs the OpenThai2.1 model files and asr-eval's clips"]
+    fn the_beam_without_vocabulary_gives_greedys_text() {
+        // The prototype's test_beam.py: beam 4, no reserve, no bonus, clip 10.
+        let mut asr = OpenThaiAsr::load_with(&ot21_dir(), false).unwrap();
+        (asr.beam, asr.reserve, asr.bonus, asr.beam_blank_bias) = (4, 0, 0.0, 0.0);
+        let (enc, frames, _) = asr.encode(&clip("10")).unwrap();
+        let (greedy, _) = asr.greedy(&enc, frames, 0.0).unwrap();
+        let hyps = asr.beam_search(&enc, frames, &Hotwords::default(), None).unwrap();
+        assert_eq!(hyps[0].tokens, greedy);
+    }
+
+    #[test]
+    #[ignore = "needs the OpenThai2.1 model files and asr-eval's clips"]
+    fn the_rider_reads_what_greedy_alone_reads() {
+        let mut asr = OpenThaiAsr::load_with(&ot21_dir(), false).unwrap();
+        let hw = Hotwords::new("GPU\nNvidia\nPython\ndeploy\nserver");
+        for name in ["01", "05", "10"] {
+            let (enc, frames, _) = asr.encode(&clip(name)).unwrap();
+            let mut rider = Rider::new(asr.blank, GREEDY_BLANK_BIAS);
+            asr.beam_search(&enc, frames, &hw, Some(&mut rider)).unwrap();
+            let (alone, at) = asr.greedy(&enc, frames, GREEDY_BLANK_BIAS).unwrap();
+            assert_eq!((rider.tokens, rider.frames), (alone, at), "clip {name}");
+        }
     }
 
     fn ot21_dir() -> std::path::PathBuf {
