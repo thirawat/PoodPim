@@ -67,12 +67,24 @@ for app in "$@"; do
   fi
 done
 
+# "$DATA/" with the slash: if the data folder was moved to another drive and a link left
+# here, find goes into it instead of stopping at the link.
 if [ "$MODEL" = yes ]; then
+  # A linked data folder: what is in it goes through the link, then the link itself.
+  [ -L "$DATA" ] && [ -d "$DATA" ] && find "$DATA/" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
   rm -rf "$DATA" && echo "ลบการตั้งค่าและโมเดลแล้ว"
 elif [ -d "$DATA" ]; then
-  # OpenThai2.0's folder (openthai-asr) goes too: no version uses it any more.
-  find "$DATA" -mindepth 1 -maxdepth 1 ! -name openthai2.1-asr-edge -exec rm -rf {} +
-  echo "ลบการตั้งค่าแล้ว (เก็บโมเดลไว้ที่ $DATA/openthai2.1-asr-edge)"
+  # OpenThai2.0's folder (openthai-asr) goes too: no version uses it any more. If it is a
+  # link, rm removes only the link, and nothing is said about deleting a model.
+  OLD=0
+  [ -d "$DATA/openthai-asr" ] && [ ! -L "$DATA/openthai-asr" ] && OLD=1
+  find "$DATA/" -mindepth 1 -maxdepth 1 ! -name openthai2.1-asr-edge -exec rm -rf {} +
+  if [ -d "$DATA/openthai2.1-asr-edge" ]; then
+    echo "ลบการตั้งค่าแล้ว (เก็บโมเดลไว้ที่ $DATA/openthai2.1-asr-edge)"
+  else
+    echo "ลบการตั้งค่าแล้ว"
+  fi
+  [ "$OLD" = 1 ] && echo "ลบโมเดลรุ่นเดิม (OpenThai2.0) ด้วย เพราะ PoodPim รุ่นใหม่ใช้ไม่ได้แล้ว"
 fi
 rm -rf "$HOME/Library/Logs/PoodPim"
 # Forget the microphone and Accessibility permissions (best effort).
