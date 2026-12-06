@@ -1,6 +1,6 @@
 #!/bin/sh
 # Removes PoodPim from this Mac: the app, its start-at-login entry, settings, logs and
-# permissions, and, if you say so, the downloaded model (2.4 GB).
+# permissions, and, if you say so, the downloaded model (141 MB).
 #
 #   curl -fsSL https://raw.githubusercontent.com/thirawat/PoodPim/main/uninstall.sh | sh
 #
@@ -40,9 +40,10 @@ if [ "$YES" != 1 ]; then
 fi
 if [ "$MODEL" = ask ]; then
   MODEL=no
-  if [ -d "$DATA/openthai-asr" ] &&
-    ask "ลบโมเดลถอดเสียง ($(du -sh "$DATA/openthai-asr" | cut -f1)) ด้วยไหม? ถ้าเก็บไว้ ติดตั้งใหม่แล้วไม่ต้องดาวน์โหลดซ้ำ"; then
-    MODEL=yes
+  # Only OpenThai2.1 is asked about: OpenThai2.0's folder goes either way (below).
+  if [ -d "$DATA/openthai2.1-asr-edge" ]; then
+    SIZE=$(du -sh "$DATA/openthai2.1-asr-edge" 2>/dev/null | cut -f1)
+    ask "ลบโมเดลถอดเสียง ($SIZE) ด้วยไหม? ถ้าเก็บไว้ ติดตั้งใหม่แล้วไม่ต้องดาวน์โหลดซ้ำ" && MODEL=yes
   fi
 fi
 
@@ -69,8 +70,9 @@ done
 if [ "$MODEL" = yes ]; then
   rm -rf "$DATA" && echo "ลบการตั้งค่าและโมเดลแล้ว"
 elif [ -d "$DATA" ]; then
-  find "$DATA" -mindepth 1 -maxdepth 1 ! -name openthai-asr -exec rm -rf {} +
-  echo "ลบการตั้งค่าแล้ว (เก็บโมเดลไว้ที่ $DATA/openthai-asr)"
+  # OpenThai2.0's folder (openthai-asr) goes too: no version uses it any more.
+  find "$DATA" -mindepth 1 -maxdepth 1 ! -name openthai2.1-asr-edge -exec rm -rf {} +
+  echo "ลบการตั้งค่าแล้ว (เก็บโมเดลไว้ที่ $DATA/openthai2.1-asr-edge)"
 fi
 rm -rf "$HOME/Library/Logs/PoodPim"
 # Forget the microphone and Accessibility permissions (best effort).

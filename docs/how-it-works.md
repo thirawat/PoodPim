@@ -150,7 +150,8 @@ and Latin words get spaces around them in Thai text.
 ## Vocabulary and corrections
 
 The model hears many English words in Thai speech but spells them by ear ("จีพียู",
-"เอ็นเดีย"). Three things help, in Thai + English mode:
+"เอ็นเดีย"). Three things help while Thai + English is on (Settings › ไทยปนอังกฤษ; off, or
+`--thai-only` in the CLI, decoding is greedy without the vocabulary):
 
 - **Hotwords.** Words in the user's vocabulary file are favoured while decoding. The file is
   created from [assets/vocabulary.txt](../assets/vocabulary.txt), ~340 tech terms and words

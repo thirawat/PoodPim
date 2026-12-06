@@ -79,9 +79,10 @@ The icon in the menu bar / tray shows the state (mic = ready, red = listening, a
 transcribing), and the pill at the bottom of the screen says what is happening. The text is
 pasted with ⌘V / Ctrl+V, and your clipboard is put back afterwards.
 
-**Settings…** has: local or team server, Thai + English or Thai only, numbers as digits, your
-vocabulary and corrections, the microphone, typing as you speak, words in the pill, copy only
-(don't paste), free memory when idle, start at login, updates, and uninstall.
+**Settings…** has: local or team server, Thai + English (your vocabulary helps with English
+words), numbers as digits, your vocabulary and corrections, the microphone, typing as you speak,
+words in the pill, copy only (don't paste), free memory when idle, start at login, updates, and
+uninstall.
 
 ### Vocabulary and corrections
 

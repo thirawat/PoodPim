@@ -12,6 +12,13 @@ pub const DECODER: &str = "decoder_joint.onnx";
 pub const TOKENIZER: &str = "tokenizer.model";
 /// The model's folder in the data folder.
 pub const FOLDER: &str = "openthai2.1-asr-edge";
+/// What the download weighs, for people (the sizes in `download::FILES` add up to it).
+pub const SIZE_TEXT: &str = "141 MB";
+
+/// Download progress for people: "12 / 141 MB".
+pub fn progress_text(done: u64, total: u64) -> String {
+    format!("{} / {} MB", (done as f64 / 1e6).round(), (total as f64 / 1e6).round())
+}
 /// Where OpenThai2.0 was kept, in the data folder.
 pub const OLD_FOLDER: &str = "openthai-asr";
 /// In the data folder while some of OpenThai2.0's files couldn't be deleted (Windows: a file
@@ -502,5 +509,17 @@ mod tests {
         assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone);
         assert!(!d.join(OLD_MARKER).exists() && !old.exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn download_progress_for_people() {
+        assert_eq!(super::progress_text(12_400_000, 141_277_790), "12 / 141 MB");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_size_people_see_is_the_download() {
+        let total: u64 = super::download::FILES.iter().map(|f| f.2).sum();
+        assert_eq!(format!("{} MB", (total as f64 / 1e6).round()), super::SIZE_TEXT);
     }
 }

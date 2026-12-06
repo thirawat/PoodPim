@@ -48,6 +48,8 @@ USAGE:
                                           shorter parts, each shown when it would be typed
                                 --short-parts: cut the file into the shorter parts of hands-free
                                           typing (without feeding it in real time)
+                                --thai-only: greedy decoding without the vocabulary (the app
+                                          with Thai + English switched off)
                                 --vocabulary: word list to favour (default: the app's, see
                                           `poodpim config`); --no-vocabulary: plain decoding
                                 --corrections: replacements to apply to the text (the app uses
@@ -55,7 +57,7 @@ USAGE:
                                 --no-digits: leave numbers said in words as words
   poodpim postprocess [--vocabulary FILE | --no-vocabulary] [--corrections FILE] [--no-digits]
                                the app's text clean-up on lines from stdin (to compare models)
-  poodpim download [--check]      download the OpenThai ASR model (~1 GB)
+  poodpim download [--check]      download the OpenThai2.1 ASR Edge model (141 MB)
   poodpim backend local|lambda    choose where speech is transcribed
   poodpim server <url>            set the Lambda Function URL; reads the API key from stdin
   poodpim config                  show settings (API key hidden)
@@ -402,9 +404,13 @@ fn uninstall() -> Result<()> {
     if !platform::confirm("ลบ PoodPim ออกจากเครื่องนี้?\n\nจะลบโปรแกรม การตั้งค่า และการเปิดเองตอนเปิดเครื่อง", "OK", "Cancel") {
         return Ok(());
     }
-    let delete_model = model::is_ready(&model::model_dir())
+    let has_model = model::is_ready(&model::model_dir()); // OpenThai2.0 goes either way
+    let delete_model = has_model
         && platform::confirm(
-            "ลบโมเดลถอดเสียง (2.4 GB) ด้วยไหม?\n\nกด OK = ลบ, Cancel = เก็บไว้ (ติดตั้งใหม่ภายหลังจะไม่ต้องดาวน์โหลดซ้ำ)",
+            &format!(
+                "ลบโมเดลถอดเสียง ({}) ด้วยไหม?\n\nกด OK = ลบ, Cancel = เก็บไว้ (ติดตั้งใหม่ภายหลังจะไม่ต้องดาวน์โหลดซ้ำ)",
+                model::SIZE_TEXT
+            ),
             "OK",
             "Cancel",
         );
@@ -428,7 +434,7 @@ fn download() -> Result<()> {
         let pct = (done * 100).checked_div(total).unwrap_or(0);
         if pct != last.get() {
             last.set(pct);
-            eprint!("\r{pct:3}%  {:.2} / {:.2} GB", done as f64 / 1e9, total as f64 / 1e9);
+            eprint!("\r{pct:3}%  {}", model::progress_text(done, total));
         }
     })?;
     eprintln!("\ndone");

@@ -378,7 +378,8 @@ mod win {
         if delete_model {
             remove_all_you_can(&data);
         } else if let Ok(entries) = std::fs::read_dir(&data) {
-            for e in entries.flatten().filter(|e| e.file_name() != "openthai-asr") {
+            // Keep the model the user wants to keep; OpenThai2.0's folder is no use to any version now.
+            for e in entries.flatten().filter(|e| e.file_name() != crate::model::FOLDER) {
                 remove_all_you_can(&e.path());
             }
         }

@@ -76,6 +76,8 @@ const ASSUME_WARM: Duration = Duration::from_secs(180);
 /// First update check after launch, then one a day.
 const UPDATE_FIRST_CHECK: Duration = Duration::from_secs(20);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// The model's licence in one line (spec §3), shown before it is downloaded.
+const MODEL_LICENCE: &str = "โมเดลใช้ OpenThai Community License 1.0: ใช้ฟรี ยกเว้นองค์กรรายได้เกิน 10 ล้านดอลลาร์ต่อปีที่ใช้เชิงพาณิชย์ ต้องขอ Enterprise License จาก iApp";
 
 enum UserEvent {
     /// A key event and when it happened (stamped on the keyboard thread: the event loop may be
@@ -643,7 +645,7 @@ fn build_ui() -> Ui {
     let add_correction = MenuItem::new("Add correction…", true, None);
     let transcribe_file = MenuItem::new("Transcribe a file…", false, None);
     let settings = MenuItem::new("Settings…", true, None);
-    let download = MenuItem::new("Download model (1 GB)", true, None);
+    let download = MenuItem::new(format!("Download model ({})", model::SIZE_TEXT), true, None);
     let hint = MenuItem::new(format!("Hold {TALK_KEY_LABEL} to talk · tap = hands-free · Esc = cancel"), false, None);
     let quit = MenuItem::new("Quit PoodPim", true, None);
     let menu = Menu::new();
@@ -705,7 +707,7 @@ impl App {
 
     fn ready_text(&self) -> String {
         match self.cfg.backend {
-            Backend::Local => "Ready · Local (OpenThai 2.0 ASR)".into(),
+            Backend::Local => "Ready · Local (OpenThai2.1 ASR Edge)".into(),
             Backend::Lambda => "Ready · Serverless (AWS Lambda)".into(),
         }
     }
@@ -715,7 +717,7 @@ impl App {
         match self.cfg.backend {
             Backend::Local => self.start_loading(),
             Backend::Lambda => {
-                self.asr = None; // free the ~3 GB local model
+                self.asr = None; // free the local model
                 self.asleep = false;
                 self.waking = None;
                 if self.cfg.server().url.is_empty() {
@@ -773,20 +775,32 @@ impl App {
         });
     }
 
-    /// Local backend without a model: offer to download it.
+    /// Local backend without a model: offer to download it. Someone coming from a version with
+    /// OpenThai2.0 is told why a model is wanted again, and that the old one will be deleted:
+    /// only when remove_old_model will delete it (not with POODPIM_MODEL_DIR, not a linked
+    /// folder: has_old_model is false then).
     fn offer_download(&mut self) {
         if self.dialog_open {
             return;
         }
         self.dialog_open = true;
+        let size = model::SIZE_TEXT;
+        let upgrading = std::env::var_os("POODPIM_MODEL_DIR").is_none() && model::has_old_model(&model::app_dir(dirs::data_dir()));
+        let first = if upgrading {
+            format!(
+                "PoodPim เปลี่ยนมาใช้โมเดลถอดเสียงรุ่นใหม่ OpenThai2.1 ASR Edge ซึ่งเล็กและเร็วกว่ารุ่นเดิม\n\n\
+                 ต้องดาวน์โหลดก่อน ขนาด {size} (ครั้งเดียว) พอรุ่นใหม่ใช้งานได้ แอปจะลบรุ่นเดิมให้ (คืนพื้นที่ราว 1 GB)"
+            )
+        } else {
+            format!("ยังไม่มีโมเดลถอดเสียงในเครื่องนี้\n\nโหมด Local ต้องดาวน์โหลดโมเดลก่อน ขนาด {size} (ครั้งเดียว)")
+        };
+        let text = format!(
+            "{first}\n\nระหว่างดาวน์โหลดดูความคืบหน้าได้ในเมนู 🎙\n\n{MODEL_LICENCE}\n\n\
+             หรือเลือก \"เซิร์ฟเวอร์ของทีม\" ในเมนู 🎙 › Settings… เพื่อถอดเสียงบนเซิร์ฟเวอร์แทน\n\nดาวน์โหลดเลยไหม?"
+        );
         let p = self.proxy.clone();
         std::thread::spawn(move || {
-            let yes = platform::confirm(
-                "ยังไม่มีโมเดลถอดเสียงในเครื่องนี้\n\nโหมด Local ต้องดาวน์โหลดโมเดลก่อน ขนาด 1 GB (ครั้งเดียว) \
-                 ระหว่างดาวน์โหลดดูความคืบหน้าได้ในเมนู 🎙\n\nหรือเลือก \"เซิร์ฟเวอร์ของทีม\" ในเมนู 🎙 › Settings… เพื่อถอดเสียงบนเซิร์ฟเวอร์แทน\n\nดาวน์โหลดเลยไหม?",
-                "ดาวน์โหลด",
-                "ไว้ทีหลัง",
-            );
+            let yes = platform::confirm(&text, "ดาวน์โหลด", "ไว้ทีหลัง");
             let _ = p.send_event(UserEvent::DownloadAnswer(yes));
         });
     }
@@ -911,7 +925,7 @@ impl App {
                 self.start_backend();
             }
             UserEvent::Download(done, total) => {
-                self.status_text = format!("Downloading model… {:.1} / {:.1} GB", done as f64 / 1e9, total as f64 / 1e9);
+                self.status_text = format!("Downloading model… {}", model::progress_text(done, total));
             }
             UserEvent::DownloadDone(Ok(())) => self.start_backend(),
             UserEvent::Warmed(r) => {
@@ -1382,7 +1396,8 @@ impl App {
             return;
         }
         self.dialog_open = true;
-        let has_model = model::is_ready(&model::model_dir());
+        let has_model = model::is_ready(&model::model_dir()); // OpenThai2.0 goes either way
+        let question = format!("ลบโมเดลถอดเสียง ({}) ด้วยไหม?\n\nถ้าเก็บไว้ ติดตั้งใหม่ภายหลังจะไม่ต้องดาวน์โหลดซ้ำ", model::SIZE_TEXT);
         let p = self.proxy.clone();
         std::thread::spawn(move || {
             let answer = platform::confirm(
@@ -1393,7 +1408,7 @@ impl App {
             .then(|| {
                 has_model
                     && platform::confirm(
-                        "ลบโมเดลถอดเสียง (2.4 GB) ด้วยไหม?\n\nถ้าเก็บไว้ ติดตั้งใหม่ภายหลังจะไม่ต้องดาวน์โหลดซ้ำ",
+                        &question,
                         "ลบโมเดลด้วย",
                         "เก็บโมเดลไว้",
                     )
@@ -1607,7 +1622,7 @@ impl App {
         std::thread::spawn(move || {
             let go = platform::confirm(
                 "การถอดเสียงจากไฟล์ทำในเครื่องนี้ (ไฟล์ยาวส่งไปเซิร์ฟเวอร์ไม่ได้) PoodPim จะโหลดโมเดลถอดเสียงในเครื่อง \
-                 ซึ่งใช้หน่วยความจำเพิ่มราว 1 GB ระหว่างถอด แล้วคืนเมื่อเสร็จ\n\nเลือกไฟล์เลยไหม?",
+                 ซึ่งใช้หน่วยความจำเพิ่มราว 0.4 GB ระหว่างถอด แล้วคืนเมื่อเสร็จ\n\nเลือกไฟล์เลยไหม?",
                 "เลือกไฟล์",
                 "ยกเลิก",
             );
@@ -1628,7 +1643,7 @@ impl App {
     /// costs per request): with the serverless backend that needs the model downloaded too.
     fn file_model_check(&self) -> Result<(), String> {
         if self.cfg.backend == Backend::Lambda && !model::is_ready(&model::model_dir()) {
-            return Err("การถอดเสียงจากไฟล์ทำในเครื่องนี้เท่านั้น จึงต้องมีโมเดลถอดเสียงในเครื่องก่อน (1 GB)\n\n\
+            return Err("การถอดเสียงจากไฟล์ทำในเครื่องนี้เท่านั้น จึงต้องมีโมเดลถอดเสียงในเครื่องก่อน (141 MB)\n\n\
                         ดาวน์โหลดได้ที่เมนู 🎙 › Settings… › เลือก \"เครื่องนี้\" (เลือกกลับเป็นเซิร์ฟเวอร์ของทีมได้หลังดาวน์โหลดเสร็จ)"
                 .into());
         }
