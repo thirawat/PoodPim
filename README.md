@@ -36,30 +36,54 @@
   offers what else it may have been — pick one to copy the fixed text and remember it.
 - **Transcribe files:** recordings, videos and YouTube downloads to text, from the menu or the [command line](#command-line-and-ai-agents).
 - **For a team:** an optional transcription server on your own AWS account, for computers with little memory.
-- **Easy to keep:** one-line install; the app checks for updates and asks before updating.
+- **Easy to keep:** download and click to install (or one command); the app checks for updates and asks before updating.
 
 ## Install
 
-**macOS** (Apple silicon, macOS 13.4 or later), in Terminal:
+**macOS** (Apple silicon, macOS 13.4 or later): download
+**[PoodPim-mac.pkg](https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-mac.pkg)**
+and open it.
+
+1. macOS says it can't verify the package: click **Done**. (It isn't signed by Apple: PoodPim
+   is free and has no paid certificate.)
+2. Open **System Settings › Privacy & Security**, scroll down to "PoodPim-mac.pkg" was blocked,
+   click **Open Anyway**, enter your password and click **Open**. (macOS 14: right-click the
+   file › Open › Open.)
+3. The installer, in Thai or English: Continue, Agree to the licence, Install (your password).
+4. PoodPim opens by itself. Allow **Accessibility** and the **Microphone** when asked.
+
+**Windows** (10 / 11, 64-bit): download
+**[PoodPim-windows-setup.exe](https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-windows-setup.exe)**
+and open it.
+
+1. If the browser says the file isn't commonly downloaded, keep it (Edge: … › Keep).
+2. "Windows protected your PC": click **More info**, then **Run anyway**.
+3. The installer, in Thai or English: Next, I Agree, then Finish with **Open PoodPim** ticked.
+   It needs no administrator rights; only if the PC lacks the Microsoft Visual C++ Runtime does
+   it install that, and Windows asks once (click Yes).
+
+On first start the app offers to download the speech model (141 MB, once).
+
+**Or, in Terminal** (macOS):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/thirawat/PoodPim/main/install.sh | sh
 ```
 
-**Windows** (10 / 11, 64-bit), in PowerShell:
+**or in PowerShell** (Windows):
 
 ```powershell
 irm https://raw.githubusercontent.com/thirawat/PoodPim/main/install.ps1 | iex
 ```
 
-The installer downloads the latest release, checks it, installs it and opens it (on Windows
-it also installs the Microsoft Visual C++ Runtime if the PC lacks it). On first start the app
-offers to download the speech model (141 MB, once). The zips on the
-[releases page](https://github.com/thirawat/PoodPim/releases) work too, but macOS and Windows
-will ask whether to trust them.
+The command downloads the latest release, checks it, installs it and opens it, with no Open
+Anyway or SmartScreen step (on Windows it also installs the Microsoft Visual C++ Runtime if the
+PC lacks it). The zips on the [releases page](https://github.com/thirawat/PoodPim/releases)
+work too, but macOS and Windows will ask whether to trust them.
 
-To try a release candidate, put `POODPIM_VERSION=<tag>` before `sh` (macOS), or run
-`$env:POODPIM_VERSION='<tag>'` first (Windows), with the tag from the releases page.
+To try a release candidate, download the installer from its release page, or put
+`POODPIM_VERSION=<tag>` before `sh` (macOS), or run `$env:POODPIM_VERSION='<tag>'` first
+(Windows), with the tag from the releases page.
 
 On macOS, allow **Microphone** and **Accessibility** when asked: Accessibility lets the app
 see the talk key and paste.

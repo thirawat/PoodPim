@@ -34,28 +34,49 @@
 - **ไทยปนอังกฤษ:** ใส่ "คำศัพท์ของฉัน" และ "แก้คำ" ได้ ให้ชื่อบริษัท ชื่อสินค้า ศัพท์ในงาน ออกมาถูกบ่อยขึ้น
 - **ถอดเสียงจากไฟล์:** ไฟล์อัดเสียง วิดีโอ หรือคลิป YouTube เป็นข้อความ จากเมนูหรือ[จาก command line](#ใช้จาก-command-line-หรือให้-ai-เรียกใช้)
 - **ใช้กันทั้งทีมได้:** ตั้งเซิร์ฟเวอร์ถอดเสียงบน AWS ของทีมเองได้ เครื่องที่ RAM น้อยก็ใช้ได้
-- **ติดตั้งและอัปเดตง่าย:** ติดตั้งด้วยคำสั่งเดียว แอปเช็คเวอร์ชันใหม่เองและถามก่อนอัปเดตทุกครั้ง
+- **ติดตั้งและอัปเดตง่าย:** ดาวน์โหลดแล้วกดติดตั้งทีละขั้น (หรือใช้คำสั่งเดียว) แอปเช็คเวอร์ชันใหม่เองและถามก่อนอัปเดตทุกครั้ง
 
 ## ติดตั้ง
 
-**macOS** (Mac ชิป Apple M1 ขึ้นไป, macOS 13.4 ขึ้นไป) เปิดแอป **Terminal** (กด ⌘ Space พิมพ์ Terminal) แล้ววาง:
+**macOS** (Mac ชิป Apple M1 ขึ้นไป, macOS 13.4 ขึ้นไป) ดาวน์โหลด
+**[PoodPim-mac.pkg](https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-mac.pkg)**
+แล้วดับเบิลคลิก
+
+1. macOS จะเตือนว่าตรวจสอบไฟล์ไม่ได้ ให้กด **Done** (ตัวติดตั้งไม่ได้เซ็นกับ Apple เพราะ PoodPim แจกฟรี ไม่มีใบรับรองแบบเสียเงิน)
+2. เปิด **System Settings › Privacy & Security** เลื่อนลงล่าง จะเห็นว่า "PoodPim-mac.pkg" ถูกบล็อก
+   ให้กด **Open Anyway** ใส่รหัสผ่านเครื่อง แล้วกด **Open** (macOS 14: คลิกขวาที่ไฟล์ › Open › Open)
+3. ตัวติดตั้งจะพาไปทีละขั้น (เป็นภาษาไทยถ้า Mac ตั้งภาษาไทยไว้): กด Continue, กด Agree ยอมรับสัญญาอนุญาต แล้วกด Install (ใส่รหัสผ่านเครื่อง)
+4. ติดตั้งเสร็จ PoodPim จะเปิดเอง ดูไอคอนไมโครโฟนที่แถบเมนูด้านบนขวา
+
+**Windows 10 / 11** (64-bit) ดาวน์โหลด
+**[PoodPim-windows-setup.exe](https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-windows-setup.exe)**
+แล้วดับเบิลคลิก
+
+1. ถ้าเบราว์เซอร์เตือนว่าไฟล์นี้ไม่ค่อยมีคนดาวน์โหลด ให้เลือกเก็บไฟล์ไว้ (Edge: กด … › Keep)
+2. ถ้าขึ้นหน้าจอสีน้ำเงิน "Windows protected your PC" ให้กด **More info** แล้วกด **Run anyway**
+3. ตัวติดตั้งจะพาไปทีละขั้น: กด ต่อไป, กด ตกลง ยอมรับสัญญาอนุญาต แล้วกด เสร็จสิ้น โดยติ๊ก "เปิด PoodPim" ไว้
+   (ถ้า Windows ไม่ได้ตั้งภาษาไทย ตัวติดตั้งจะเป็นภาษาอังกฤษ: Next, I Agree, Finish)
+   ไม่ต้องใช้สิทธิ์ผู้ดูแลเครื่อง ถ้าเครื่องยังไม่มี Microsoft Visual C++ Runtime ตัวติดตั้งจะติดตั้งให้ (Windows จะถามสิทธิ์ ให้กด Yes)
+
+เปิดแอปครั้งแรก แอปจะถามให้ดาวน์โหลดโมเดลถอดเสียง (141 MB ครั้งเดียว)
+
+**หรือใช้คำสั่ง:** บน macOS เปิดแอป **Terminal** (กด ⌘ Space พิมพ์ Terminal) แล้ววาง:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/thirawat/PoodPim/main/install.sh | sh
 ```
 
-**Windows 10 / 11** (64-bit) เปิด **PowerShell** (กดปุ่ม Windows พิมพ์ PowerShell) แล้ววาง:
+บน Windows เปิด **PowerShell** (กดปุ่ม Windows พิมพ์ PowerShell) แล้ววาง:
 
 ```powershell
 irm https://raw.githubusercontent.com/thirawat/PoodPim/main/install.ps1 | iex
 ```
 
 คำสั่งนี้จะดาวน์โหลด PoodPim เวอร์ชันล่าสุด ตรวจว่าไฟล์ไม่เสียหาย ติดตั้ง และเปิดแอปให้เอง
-- ไม่ต้องลากแอปเอง และไม่ต้องกด "Open Anyway"
+- ไม่ต้องกด "Open Anyway" และไม่มีหน้าจอ "Windows protected your PC"
 - บน Windows จะมีทางลัดใน Start menu ให้ ถ้าเครื่องยังไม่มี Microsoft Visual C++ Runtime คำสั่งจะติดตั้งให้ (Windows จะถามสิทธิ์ ให้กด Yes)
-- เปิดแอปครั้งแรก แอปจะถามให้ดาวน์โหลดโมเดลถอดเสียง (141 MB ครั้งเดียว)
 
-ถ้าไม่สะดวกใช้คำสั่ง ดาวน์โหลดไฟล์ zip จาก[หน้า releases](https://github.com/thirawat/PoodPim/releases/latest) แล้วทำตามไฟล์ `README-TH.txt` ในนั้น
+ไฟล์ zip จาก[หน้า releases](https://github.com/thirawat/PoodPim/releases/latest) ก็ใช้ได้ แต่ macOS และ Windows จะถามว่าไว้ใจไฟล์ไหม ให้ทำตามไฟล์ `README-TH.txt` ในนั้น
 
 **สิทธิ์ที่ต้องให้บน macOS:** แอปจะขอเองตอนเปิดครั้งแรก
 - **ไมโครโฟน:** ใช้ฟังเสียงพูด

@@ -304,6 +304,10 @@ you speak (about 1–3 s), so only a short sentence waits a little longer.
 - **Settings** is a WKWebView ([assets/settings.html](../assets/settings.html)). While it is
   open the app gets a Dock icon and an Edit menu (⌘C / ⌘V in the fields).
 - Start at login is a LaunchAgent in `~/Library/LaunchAgents/local.poodpim.app.plist`.
+- **PoodPim-mac.pkg** ([scripts/installer/macos](../scripts/installer/macos)) puts the same
+  signed PoodPim.app in `/Applications` (only there), after quitting a running copy, then gives
+  it to the logged-in user, removes their `~/Applications` copy and opens it. Updates still go
+  through the zip and the app's own `install.sh`; the pkg's receipt just goes stale.
 
 ## Windows specifics
 
@@ -318,9 +322,14 @@ you speak (about 1–3 s), so only a short sentence waits a little longer.
   with Edge on Windows 10; without it the app offers Microsoft's download page). Server URL /
   API key prompts are InputBox dialogs; alerts are topmost message boxes.
 - **Runtime.** The zip ships `DirectML.dll` next to the exe (the prebuilt ONNX Runtime for
-  Windows always links it) and needs the Visual C++ runtime, which install.ps1 installs when
-  missing.
+  Windows always links it) and needs the Visual C++ runtime, which install.ps1 and the setup
+  install when missing.
 - Start at login is the `HKCU\…\Run` registry key.
+- **PoodPim-windows-setup.exe** ([scripts/installer/windows](../scripts/installer/windows/poodpim.nsi))
+  writes what install.ps1 writes: the zip's files in `%LOCALAPPDATA%\Programs\PoodPim` (or the
+  folder the app last registered), the Start menu shortcut and the Settings › Apps key. It has no
+  uninstaller of its own (Settings › Apps runs `PoodPim.exe --uninstall`), and updates still use
+  the zip.
 
 ## Source map
 
