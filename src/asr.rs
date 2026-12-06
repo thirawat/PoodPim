@@ -904,6 +904,28 @@ mod tests {
         assert_eq!(argmax(&[0.0, 2.0, 2.0, 1.0]), 1);
     }
 
+    /// Pieces joined as SentencePiece decodes them: ▁ is a space, none at the ends.
+    fn pieces_text(tokens: &[String], ids: &[usize]) -> String {
+        ids.iter().map(|&i| tokens[i].as_str()).collect::<String>().replace('\u{2581}', " ").trim().to_string()
+    }
+
+    #[test]
+    #[ignore = "needs the OpenThai2.1 model files, asr-eval's clips and its greedy fixture (plan Task 6)"]
+    fn greedy_matches_the_prototype() {
+        let fixture = "/Volumes/TEN-SSD/Mac-Offload/asr-eval/lab/ot21/out/rust-greedy-fixture.tsv";
+        let expected = std::fs::read_to_string(fixture).unwrap_or_else(|e| panic!("{fixture}: {e} (run the plan's Task 6 step 1)"));
+        let mut asr = OpenThaiAsr::load_with(&ot21_dir(), false).unwrap();
+        let mut n = 0;
+        for line in expected.lines() {
+            let (name, want) = line.split_once('\t').unwrap();
+            let (enc, frames, _) = asr.encode(&clip(name)).unwrap();
+            let (ids, _) = asr.greedy(&enc, frames, 0.0).unwrap();
+            assert_eq!(pieces_text(&asr.tokens, &ids), want.trim(), "clip {name}");
+            n += 1;
+        }
+        assert_eq!(n, 3);
+    }
+
     #[test]
     fn pauses_become_spaces_but_not_before_particles() {
         let p = PAUSE;
