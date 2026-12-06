@@ -26,5 +26,6 @@ aws logs delete-log-group --region "$REGION" --log-group-name "/aws/lambda/$NAME
 aws ecr delete-repository --region "$REGION" --repository-name "$NAME" --force >/dev/null && echo "ECR repo deleted"
 aws s3 rb "s3://$BUCKET" --force --region "$REGION" >/dev/null && echo "bucket deleted"
 aws iam delete-role-policy --role-name "$ROLE" --policy-name model-read
+aws iam delete-role-policy --role-name "$ROLE" --policy-name model-read-openthai21 2>/dev/null
 aws iam detach-role-policy --role-name "$ROLE" --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
 aws iam delete-role --role-name "$ROLE" && echo "role deleted"

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Sets up the PoodPim serverless backend in your own AWS account, end to end:
-#   S3 bucket with the int8 model (downloaded from Hugging Face), ECR repo + image,
+#   S3 bucket with the model (OpenThai2.1 ASR Edge from Hugging Face), ECR repo + image,
 #   IAM role, Lambda function (arm64, 4 GB), CloudWatch logs, and an API Gateway HTTP API.
 # At the end it prints the API URL and API key to put in the app.
 #
@@ -8,7 +8,7 @@
 #   REGION=ap-southeast-1 NAME=myteam-asr ./deploy/lambda/setup.sh
 #
 # Safe to re-run: existing pieces are reused, the image and code are updated, and the
-# API key is kept. Needs: aws CLI (logged in), docker (with buildx), curl, unzip, python3.
+# API key is kept. Needs: aws CLI (logged in), docker (with buildx), curl, python3.
 # Remove everything again with ./deploy/lambda/teardown.sh (same NAME / REGION).
 set -eu
 cd "$(dirname "$0")/../.."
@@ -19,7 +19,7 @@ MEMORY=${MEMORY:-4096}
 # At most this many requests run at once (a cap on the bill if the key leaks). 0 = no cap.
 MAX_CONCURRENCY=${MAX_CONCURRENCY:-3}
 
-for tool in aws docker curl unzip python3; do
+for tool in aws docker curl python3; do
   command -v "$tool" >/dev/null || { echo "missing: $tool" >&2; exit 1; }
 done
 
@@ -27,8 +27,7 @@ ACCT=$(aws sts get-caller-identity --query Account --output text)
 BUCKET=${BUCKET:-$NAME-models-$ACCT-$REGION}
 ROLE=$NAME-lambda-role
 REG=$ACCT.dkr.ecr.$REGION.amazonaws.com
-PREFIX=openthai-asr-int8
-HF=https://huggingface.co/iapp/OpenThai2.0-ASR-Streaming-ONNX/resolve/main
+PREFIX=openthai21-edge
 TAGS="Key=Project,Value=$NAME"
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 IMAGE_TAG=v$VERSION-$(date +%Y%m%d%H%M%S)
@@ -49,24 +48,8 @@ aws s3api put-public-access-block --bucket "$BUCKET" --region "$REGION" --public
   BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
 aws s3api put-bucket-tagging --bucket "$BUCKET" --region "$REGION" --tagging "TagSet=[{Key=Project,Value=$NAME}]"
 
-step "Model (OpenThai2.0-ASR-Streaming, int8) in s3://$BUCKET/$PREFIX/"
-if aws s3api head-object --bucket "$BUCKET" --region "$REGION" --key "$PREFIX/encoder.int8.onnx.data" >/dev/null 2>&1; then
-  echo "already there"
-else
-  M=target/hf-model/int8
-  mkdir -p "$M"
-  [ -f "$M/encoder.int8.onnx.data" ] || curl -fL --progress-bar -o "$M/encoder.int8.onnx.data" "$HF/encoder.int8.onnx.data"
-  [ -f "$M/decoder_joint.onnx" ] || {
-    curl -fL --progress-bar -o "$TMP/int8.zip" "$HF/openthai2.0-asr-streaming-int8.asr.zip"
-    unzip -o -q "$TMP/int8.zip" -d "$M"
-  }
-  [ -f "$M/LICENSE" ] || curl -fsSL -o "$M/LICENSE" "$HF/LICENSE"
-  for f in encoder.int8.onnx encoder.int8.onnx.data decoder_joint.onnx tokens.txt LICENSE; do
-    aws s3 cp --region "$REGION" --only-show-errors "$M/$f" "s3://$BUCKET/$PREFIX/$f"
-  done
-  echo "uploaded"
-fi
-./deploy/lambda/add-int8-decoder.sh "s3://$BUCKET/$PREFIX/" "$REGION"
+step "Model (OpenThai2.1 ASR Edge) in s3://$BUCKET/$PREFIX/"
+./deploy/lambda/upload-model.sh "s3://$BUCKET/$PREFIX/" "$REGION"
 
 step "ECR repository $NAME"
 aws ecr describe-repositories --region "$REGION" --repository-names "$NAME" >/dev/null 2>&1 ||
@@ -108,6 +91,18 @@ if aws lambda get-function --region "$REGION" --function-name "$NAME" >/dev/null
   aws lambda get-function-configuration --region "$REGION" --function-name "$NAME" \
     --query 'Environment.Variables' --output json > "$TMP/env.json"
   KEY=$(python3 -c "import json,sys; v=json.load(open(sys.argv[1])) or {}; print(v.get('POODPIM_API_KEY') or v.get('THOCR_API_KEY') or '')" "$TMP/env.json")
+  # Point the function at this model (one set up for OpenThai2.0 used another prefix).
+  python3 - "$TMP/env.json" "s3://$BUCKET/$PREFIX/" > "$TMP/env-new.json" <<'PY'
+import json, sys
+v = json.load(open(sys.argv[1])) or {}
+v["POODPIM_MODEL_S3"] = sys.argv[2]
+print(json.dumps({"Variables": v}))
+PY
+  aws lambda update-function-configuration --region "$REGION" --function-name "$NAME" \
+    --description "PoodPim Thai dictation: OpenThai2.1 ASR Edge (ONNX)" \
+    --environment "file://$TMP/env-new.json" >/dev/null
+  aws lambda wait function-updated-v2 --region "$REGION" --function-name "$NAME"
+  rm -f "$TMP/env.json" "$TMP/env-new.json"
   echo "code updated"
 else
   KEY=$(python3 -c "import secrets; print(secrets.token_urlsafe(32))")
@@ -118,7 +113,7 @@ json.dump({
     "FunctionName": name, "PackageType": "Image", "Code": {"ImageUri": image}, "Role": role,
     "Architectures": ["arm64"], "MemorySize": int(memory), "Timeout": 120,
     "EphemeralStorage": {"Size": 2048},
-    "Description": "PoodPim Thai dictation: OpenThai2.0-ASR-Streaming (ONNX, int8)",
+    "Description": "PoodPim Thai dictation: OpenThai2.1 ASR Edge (ONNX)",
     "Environment": {"Variables": {"POODPIM_API_KEY": key, "POODPIM_MODEL_S3": model}},
     "LoggingConfig": {"LogFormat": "Text", "LogGroup": f"/aws/lambda/{name}"},
     "Tags": {"Project": name},
