@@ -12,9 +12,12 @@
 /// The vocabulary new users start with (assets/vocabulary.txt): ~340 tech terms and words Thai developers say in English.
 pub const DEFAULT_LIST: &str = include_str!("../assets/vocabulary.txt");
 
+/// The vocabulary file's name in the data folder.
+pub const FILE: &str = "vocabulary.txt";
+
 /// The user's vocabulary file (created from `DEFAULT_LIST` the first time).
 pub fn user_file() -> std::path::PathBuf {
-    crate::model::app_dir(dirs::config_dir()).join("vocabulary.txt")
+    crate::model::app_dir(dirs::config_dir()).join(FILE)
 }
 
 /// Reads the user's vocabulary, creating the file with the default list if it doesn't exist.

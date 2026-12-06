@@ -416,7 +416,7 @@ fn uninstall() -> Result<()> {
         );
     platform::stop_other_copies();
     match update::uninstall(delete_model) {
-        Ok(()) => platform::alert("ลบ PoodPim ออกจากเครื่องแล้ว"),
+        Ok(note) => platform::alert(&update::done_text(note.as_deref())),
         Err(e) => platform::alert(&format!("ถอนการติดตั้งไม่สำเร็จทั้งหมด: {e:#}")),
     }
     Ok(())

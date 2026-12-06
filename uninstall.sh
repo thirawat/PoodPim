@@ -67,24 +67,43 @@ for app in "$@"; do
   fi
 done
 
-# "$DATA/" with the slash: if the data folder was moved to another drive and a link left
-# here, find goes into it instead of stopping at the link.
-if [ "$MODEL" = yes ]; then
-  # A linked data folder: what is in it goes through the link, then the link itself.
-  [ -L "$DATA" ] && [ -d "$DATA" ] && find "$DATA/" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-  rm -rf "$DATA" && echo "ลบการตั้งค่าและโมเดลแล้ว"
-elif [ -d "$DATA" ]; then
-  # OpenThai2.0's folder (openthai-asr) goes too: no version uses it any more. If it is a
-  # link, rm removes only the link, and nothing is said about deleting a model.
-  OLD=0
-  [ -d "$DATA/openthai-asr" ] && [ ! -L "$DATA/openthai-asr" ] && OLD=1
-  find "$DATA/" -mindepth 1 -maxdepth 1 ! -name openthai2.1-asr-edge -exec rm -rf {} +
-  if [ -d "$DATA/openthai2.1-asr-edge" ]; then
-    echo "ลบการตั้งค่าแล้ว (เก็บโมเดลไว้ที่ $DATA/openthai2.1-asr-edge)"
+MODEL_DIR=$DATA/openthai2.1-asr-edge
+# What PoodPim makes in its data folder besides the model's folder (src/update.rs, DATA_NAMES).
+NAMES="config.json vocabulary.txt vocabulary.txt.orig corrections.txt corrections.txt.orig app.lock openthai-asr .remove-2.0"
+# A model folder that is a link (the model moved to another drive): only the link goes, and
+# people are told where the model still is.
+KEPT=
+if [ "$MODEL" = yes ] && [ -L "$MODEL_DIR" ]; then
+  KEPT=$( (cd -P "$MODEL_DIR" 2>/dev/null && pwd) || readlink "$MODEL_DIR")
+fi
+# OpenThai2.0's folder (openthai-asr) goes either way: no version uses it any more. If it is a
+# link, rm removes only the link, and nothing is said about deleting a model.
+OLD=0
+[ -d "$DATA/openthai-asr" ] && [ ! -L "$DATA/openthai-asr" ] && OLD=1
+if [ -d "$DATA" ]; then
+  if [ -L "$DATA" ]; then
+    # The data folder moved to another drive, a link left here: the folder it points to may
+    # hold other files, so only what PoodPim made goes (through the link); the link and that
+    # folder stay. rm -rf on a link inside removes the link, not what it points to.
+    for name in $NAMES; do
+      rm -rf "$DATA/$name"
+    done
+    [ "$MODEL" = yes ] && rm -rf "$MODEL_DIR"
+  elif [ "$MODEL" = yes ]; then
+    rm -rf "$DATA"
+  else
+    find "$DATA" -mindepth 1 -maxdepth 1 ! -name openthai2.1-asr-edge -exec rm -rf {} +
+  fi
+  if [ -n "$KEPT" ]; then
+    echo "ลบการตั้งค่าแล้ว เก็บโมเดลไว้ที่ $KEPT (เป็นทางลัด จึงลบแค่ทางลัด)"
+  elif [ "$MODEL" = yes ]; then
+    echo "ลบการตั้งค่าและโมเดลแล้ว"
+  elif [ -d "$MODEL_DIR" ]; then
+    echo "ลบการตั้งค่าแล้ว (เก็บโมเดลไว้ที่ $MODEL_DIR)"
   else
     echo "ลบการตั้งค่าแล้ว"
   fi
-  [ "$OLD" = 1 ] && echo "ลบโมเดลรุ่นเดิม (OpenThai2.0) ด้วย เพราะ PoodPim รุ่นใหม่ใช้ไม่ได้แล้ว"
+  [ "$MODEL" != yes ] && [ "$OLD" = 1 ] && echo "ลบโมเดลรุ่นเดิม (OpenThai2.0) ด้วย เพราะ PoodPim รุ่นใหม่ใช้ไม่ได้แล้ว"
 fi
 rm -rf "$HOME/Library/Logs/PoodPim"
 # Forget the microphone and Accessibility permissions (best effort).

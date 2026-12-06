@@ -325,9 +325,12 @@ enum Instance {
     Broken(String),
 }
 
+/// The single-instance lock's name in the settings folder.
+pub const LOCK_FILE: &str = "app.lock";
+
 /// Locks a file in the settings folder, so a second copy of the app can tell.
 fn single_instance() -> Instance {
-    let path = model::app_dir(dirs::config_dir()).join("app.lock");
+    let path = model::app_dir(dirs::config_dir()).join(LOCK_FILE);
     let file = match std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path) {
         Ok(f) => f,
         Err(e) => return Instance::Broken(format!("PoodPim เปิดไฟล์ {} ไม่ได้ ({e})", path.display())),
@@ -1135,10 +1138,10 @@ impl App {
                     std::thread::sleep(Duration::from_millis(500)); // WebView2 lets go of its files
                 }
                 match update::uninstall(delete_model) {
-                    Ok(()) => {
+                    Ok(_note) => {
                         // macOS: uninstall.sh finishes once this app has quit. Windows: done.
                         #[cfg(windows)]
-                        platform::alert("ลบ PoodPim ออกจากเครื่องแล้ว");
+                        platform::alert(&update::done_text(_note.as_deref()));
                         self.quit = true;
                     }
                     Err(e) => {

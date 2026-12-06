@@ -8,8 +8,11 @@ use std::time::SystemTime;
 /// The corrections new users start with (assets/corrections.txt).
 pub const DEFAULT_LIST: &str = include_str!("../assets/corrections.txt");
 
+/// The corrections file's name in the data folder.
+pub const FILE: &str = "corrections.txt";
+
 pub fn user_file() -> PathBuf {
-    crate::model::app_dir(dirs::config_dir()).join("corrections.txt")
+    crate::model::app_dir(dirs::config_dir()).join(FILE)
 }
 
 /// Reads the user's corrections, creating the file from the default list the first time.

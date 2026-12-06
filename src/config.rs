@@ -66,8 +66,11 @@ impl Default for Config {
     }
 }
 
+/// The settings file's name in the data folder.
+pub const FILE: &str = "config.json";
+
 pub fn path() -> PathBuf {
-    crate::model::app_dir(dirs::config_dir()).join("config.json")
+    crate::model::app_dir(dirs::config_dir()).join(FILE)
 }
 
 fn read(p: &std::path::Path) -> Option<Config> {
