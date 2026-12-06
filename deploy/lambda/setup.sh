@@ -73,7 +73,17 @@ if ! aws iam get-role --role-name "$ROLE" >/dev/null 2>&1; then
   aws iam attach-role-policy --role-name "$ROLE" --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
   NEW_ROLE=1
 fi
-aws iam put-role-policy --role-name "$ROLE" --policy-name model-read --policy-document \
+# A function still set up for OpenThai2.0 reads its old prefix through `model-read` until it is
+# pointed at the new one below: the new prefix gets a second policy (as in deploy.sh), so the
+# function can still load its model in the meantime.
+POLICY=model-read
+OLD_S3=$(aws lambda get-function-configuration --region "$REGION" --function-name "$NAME" \
+  --query 'Environment.Variables.POODPIM_MODEL_S3 || Environment.Variables.THOCR_MODEL_S3' --output text 2>/dev/null || true)
+case $OLD_S3 in
+  None | "" | */$PREFIX/) ;;
+  *) POLICY=model-read-openthai21 ;;
+esac
+aws iam put-role-policy --role-name "$ROLE" --policy-name "$POLICY" --policy-document \
   "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"arn:aws:s3:::$BUCKET/$PREFIX/*\"},{\"Effect\":\"Allow\",\"Action\":\"s3:ListBucket\",\"Resource\":\"arn:aws:s3:::$BUCKET\",\"Condition\":{\"StringLike\":{\"s3:prefix\":[\"$PREFIX/*\"]}}}]}"
 # A new role takes a few seconds before Lambda may assume it.
 [ "${NEW_ROLE:-0}" = 1 ] && sleep 12

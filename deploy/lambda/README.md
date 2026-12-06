@@ -27,6 +27,15 @@ NAME=myteam-asr REGION=ap-southeast-1 ./deploy/lambda/deploy.sh     # update the
 NAME=myteam-asr REGION=ap-southeast-1 ./deploy/lambda/teardown.sh   # remove everything
 ```
 
+### Moving a deployment from OpenThai2.0 to OpenThai2.1
+
+deploy.sh (or setup.sh run again) moves a function made for OpenThai2.0 in this order: it
+uploads the 2.1 model under `openthai21-edge/`, lets the role read it (a second policy,
+`model-read-openthai21`, so the old one still works), puts in the new code, then points the
+function at the new model. Between the last two steps, about a minute, an instance can start
+with the new code and the 2.0 model, which that code can't load, so requests may fail. Deploy
+when nobody is dictating.
+
 ```
 app ──HTTPS──▶ API Gateway HTTP API ──▶ Lambda <name> (arm64, 4 GB, container image)
                 (throttled 5 rps, burst 10)        │ cold start: s5cmd pulls the model (141 MB)
