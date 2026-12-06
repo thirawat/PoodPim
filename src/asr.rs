@@ -133,17 +133,21 @@ impl Step {
     }
 }
 
-/// One decoder call for `rows` hypotheses (last piece, state 1, state 2) on one encoder frame
-/// (ENC_DIM values). In: encoder_outputs [B, 256, 1] f32, targets [B, 1] i32, target_length
-/// [B] i32, input_states_1/2 [1, B, 640] f32. Out: outputs [B, 1, 1, vocab + 5],
-/// prednet_lengths, output_states_1/2 [1, B, 640].
-fn run_step(decoder: &mut Session, frame: &[f32], rows: &[(i32, &[f32], &[f32])], vocab: usize) -> Result<Step> {
+/// A decoder row: the encoder frame it is on (ENC_DIM values), its last piece, state 1, state 2.
+type Row<'a> = (&'a [f32], i32, &'a [f32], &'a [f32]);
+
+/// One decoder call for `rows` hypotheses, each on its own encoder frame. In: encoder_outputs
+/// [B, 256, 1] f32, targets [B, 1] i32, target_length [B] i32, input_states_1/2 [1, B, 640]
+/// f32. Out: outputs [B, 1, 1, vocab + 5], prednet_lengths, output_states_1/2 [1, B, 640].
+/// A row's outputs don't depend on the other rows: with the fp32 decoder they are the same, bit
+/// for bit, in any batch (checked on batches of 1 to 9). With the int8 one they weren't.
+fn run_step(decoder: &mut Session, rows: &[Row], vocab: usize) -> Result<Step> {
     let b = rows.len();
-    let enc: Vec<f32> = (0..b).flat_map(|_| frame.iter().copied()).collect();
-    let targets: Vec<i32> = rows.iter().map(|r| r.0).collect();
+    let enc: Vec<f32> = rows.iter().flat_map(|r| r.0.iter().copied()).collect();
+    let targets: Vec<i32> = rows.iter().map(|r| r.1).collect();
     let lengths = vec![1i32; b];
-    let s1: Vec<f32> = rows.iter().flat_map(|r| r.1.iter().copied()).collect();
-    let s2: Vec<f32> = rows.iter().flat_map(|r| r.2.iter().copied()).collect();
+    let s1: Vec<f32> = rows.iter().flat_map(|r| r.2.iter().copied()).collect();
+    let s2: Vec<f32> = rows.iter().flat_map(|r| r.3.iter().copied()).collect();
     let res = decoder.run(ort::inputs![
         "encoder_outputs" => TensorRef::from_array_view(([b, ENC_DIM, 1], &enc[..]))?,
         "targets" => TensorRef::from_array_view(([b, 1], &targets[..]))?,
@@ -181,6 +185,12 @@ fn frames_major(data: &[f32], total: usize, frames: usize) -> Vec<f32> {
     enc
 }
 
+/// Frame `t` of `frames_major`'s output.
+fn frame(enc: &[f32], t: u32) -> &[f32] {
+    let t = t as usize;
+    &enc[t * ENC_DIM..(t + 1) * ENC_DIM]
+}
+
 /// What `transcribe` gives (`text`) and other readings of the same speech, for showing where
 /// the text is unsure (`crate::glow`). No alternatives where only greedy decoding ran.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -214,12 +224,12 @@ struct Hyp {
 /// logits. A blank that stays on its frame ends the frame, and so do MAX_SYMBOLS_PER_FRAME
 /// steps on one frame.
 ///
-/// It is a state machine so that it can ride along with the beam search. When the beam
-/// expands a hypothesis with the same pieces on the frame the rider is on, that row's scores
-/// are also the rider's next step, so the rider needs no decoder call of its own
-/// (`beam_search`). `ride_until` runs the steps the beam doesn't. The rider is not an extra
-/// row in every beam call, because that row would cost something on every step, while a row
-/// the beam runs anyway costs nothing.
+/// It is a state machine so that it can ride along with the beam search (`beam_search`).
+/// When the beam expands a hypothesis with the same pieces on the frame the rider is on, that
+/// row's scores are also the rider's next step, at no cost. Otherwise the rider's step is one
+/// extra row, on its own frame, in the beam's call: far cheaper than a call of its own, and
+/// it changes no other row (`run_step`). `ride_until` runs the steps left when the beam is
+/// done.
 struct Rider {
     s1: Vec<f32>,
     s2: Vec<f32>,
@@ -431,7 +441,7 @@ impl OpenThaiAsr {
         // One step on silence: the decoder runs on this machine and fits the tokenizer (an
         // error now rather than a wrong transcript later).
         let zeros = vec![0.0f32; STATE_LEN];
-        let check = run_step(&mut decoder, &[0.0; ENC_DIM], &[(blank as i32, &zeros[..], &zeros[..])], blank + 1)?;
+        let check = run_step(&mut decoder, &[(&[0.0; ENC_DIM], blank as i32, &zeros[..], &zeros[..])], blank + 1)?;
         if check.out.iter().any(|v| !v.is_finite()) {
             return Err(anyhow!("{} gave non-finite scores", crate::model::DECODER));
         }
@@ -458,9 +468,9 @@ impl OpenThaiAsr {
         Ok(asr)
     }
 
-    /// One decoder call for `rows` on encoder frame `frame` (see `run_step`).
-    fn step(&mut self, frame: &[f32], rows: &[(i32, &[f32], &[f32])]) -> Result<Step> {
-        run_step(&mut self.decoder, frame, rows, self.blank + 1)
+    /// One decoder call for `rows` (see `run_step`).
+    fn step(&mut self, rows: &[Row]) -> Result<Step> {
+        run_step(&mut self.decoder, rows, self.blank + 1)
     }
 
     /// Speech (16 kHz mono) to text. With `mixed_english` and a non-empty `vocabulary`, beam
@@ -555,8 +565,7 @@ impl OpenThaiAsr {
     /// `r`'s steps, in decoder calls of its own, until it reaches frame `until` (or the end).
     fn ride_until(&mut self, enc: &[f32], frames: usize, r: &mut Rider, until: usize) -> Result<()> {
         while (r.t as usize) < until.min(frames) {
-            let t = r.t as usize;
-            let s = self.step(&enc[t * ENC_DIM..(t + 1) * ENC_DIM], &[(r.last, &r.s1[..], &r.s2[..])])?;
+            let s = self.step(&[(frame(enc, r.t), r.last, &r.s1[..], &r.s2[..])])?;
             r.take(s.tokens(0), s.durations(0), self.blank, s.s1(0), s.s2(0));
         }
         Ok(())
@@ -577,7 +586,10 @@ impl OpenThaiAsr {
     ///
     /// Returns every finished hypothesis, best first; an unfinished hotword match doesn't
     /// count. If `rider` is given, it is decoded greedily over the same frames along the way,
-    /// taking its steps from the beam's rows where they match.
+    /// one step in each call that finds it on or behind the beam's frame: from the beam's row
+    /// where the pieces match, else as an extra row. It never waits on the beam, nor the beam
+    /// on it, so both loops end as they would alone: each step moves a hypothesis (or the
+    /// rider) on a frame or adds a piece, at most MAX_SYMBOLS_PER_FRAME per frame.
     fn beam_search(&mut self, enc: &[f32], frames: usize, hw: &Hotwords, mut rider: Option<&mut Rider>) -> Result<Vec<Hyp>> {
         if frames == 0 {
             return Ok(Vec::new());
@@ -599,19 +611,21 @@ impl OpenThaiAsr {
         let mut done: Vec<Hyp> = Vec::new();
         while !live.is_empty() {
             let t = live.iter().map(|h| h.t).min().unwrap_or(end);
-            let ti = t as usize;
             let (group, rest): (Vec<Hyp>, Vec<Hyp>) = live.into_iter().partition(|h| h.t == t);
-            // The rider catches up alone to this frame, then rides on a row with its pieces.
-            if let Some(r) = rider.as_deref_mut() {
-                self.ride_until(enc, frames, r, ti)?;
-            }
-            let ride = rider.as_deref_mut().filter(|r| r.t == t).and_then(|r| {
-                let i = group.iter().position(|h| h.tokens == r.tokens)?;
-                Some((r, i))
+            // A rider on or behind this frame takes one step in this call: on a row with its
+            // pieces if there is one, else on an extra row of its own (row `group.len()`).
+            let ride = rider.as_deref_mut().filter(|r| r.t <= t).map(|r| {
+                let i = group.iter().position(|h| r.t == t && h.tokens == r.tokens).unwrap_or(group.len());
+                (r, i)
             });
             let s = {
-                let rows: Vec<(i32, &[f32], &[f32])> = group.iter().map(|h| (h.last, &h.s1[..], &h.s2[..])).collect();
-                self.step(&enc[ti * ENC_DIM..(ti + 1) * ENC_DIM], &rows)?
+                let mut rows: Vec<Row> = group.iter().map(|h| (frame(enc, t), h.last, &h.s1[..], &h.s2[..])).collect();
+                if let Some((r, i)) = &ride
+                    && *i == group.len()
+                {
+                    rows.push((frame(enc, r.t), r.last, &r.s1[..], &r.s2[..]));
+                }
+                self.step(&rows)?
             };
             if let Some((r, i)) = ride {
                 r.take(s.tokens(i), s.durations(i), self.blank, s.s1(i), s.s2(i));

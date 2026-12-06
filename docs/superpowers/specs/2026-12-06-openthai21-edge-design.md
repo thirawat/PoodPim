@@ -128,6 +128,12 @@ TDT, the greedy and beam hypotheses only line up when they sit on the same frame
 shows that riding along saves little, greedy runs on its own; it is a cheap pass with this
 model. The CTC reading is added if step 0 keeps it.
 
+As built: where no beam row on its frame has its pieces, greedy's step is one extra row, on
+its own frame, in the beam's next call. The fp32 decoder gives each row the same outputs, bit
+for bit, in any batch (checked on batches of 1 to 9), so no text changes; with the int8
+decoder an extra row did change the text. On the 60 tech clips, greedy's own decoder calls
+went from 1,730 to 4.
+
 **CTC reading:** the CTC head is one 1×1 convolution, 256 → 2049. Its weights are cut out of
 `ctc.onnx` into `ctc_head.onnx`, a graph of about 2 MB that takes the encoder output. This runs
 the encoder once instead of twice, as running `ctc.onnx` whole would. Step 0 checks that this
@@ -194,6 +200,10 @@ files below.
 
 Budget: dictation with readings may cost at most 5% more time per part than without, as
 before. It is measured on the tech clips with `POODPIM_TIMING`.
+
+Measured (`glow` against `batch`, medians of 3, two rounds): +2.7–4.0% decode time and
++1.6–1.7% wall time. With greedy's steps in calls of their own it was +13.8–14.6% and
++8.6–9.4%.
 
 ### 5. Licence and documents
 
