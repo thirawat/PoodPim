@@ -18,6 +18,11 @@ const STATE_LEN: usize = 640;
 /// The frames a TDT step moves on by: the last 5 decoder outputs of a row score these.
 const DURATIONS: [u32; 5] = [0, 1, 2, 3, 4];
 const MAX_SYMBOLS_PER_FRAME: usize = 10;
+/// Blank bias of greedy decoding: the lowest CER on the user's recordings in the prototype
+/// (asr-eval lab/ot21 RESULTS.md: 13.23% against 13.71% at 0). Also used for the greedy
+/// reading among glow's alternatives. Clips under 2 s keep the bias they had with OpenThai2.0.
+const GREEDY_BLANK_BIAS: f32 = -1.5;
+const SHORT_BLANK_BIAS: f32 = -2.5;
 /// Default for `pause_frames` (80 ms each), tuned on tools/asr-eval (see docs/how-it-works.md).
 const PAUSE_FRAMES: u32 = 8;
 
@@ -114,6 +119,11 @@ impl Step {
         &self.out[i * w..i * w + self.vocab]
     }
 
+    fn durations(&self, i: usize) -> &[f32] {
+        let w = self.width();
+        &self.out[i * w + self.vocab..(i + 1) * w]
+    }
+
     fn s1(&self, i: usize) -> &[f32] {
         &self.states_1[i * STATE_LEN..(i + 1) * STATE_LEN]
     }
@@ -194,11 +204,18 @@ struct Hyp {
     ctx: crate::hotwords::State,
 }
 
-/// Greedy decoding, one decoder step at a time. During beam search it rides along: while its
-/// pieces so far are a hypothesis the beam is expanding on the same frame, the decoder already
-/// gave that step's scores (`expand`), so it needs no call of its own. `Recognizer::ride_alone`
-/// runs the steps the beam doesn't. (It can't be one more row of the beam's call: the int8
-/// decoder quantizes the whole batch at once, so an extra row changes the beam's scores.)
+/// Greedy TDT decoding (NeMo's GreedyTDTInfer, as iApp's edge_onnx.py and asr-eval's
+/// lab/ot21 `Model.greedy`), one decoder step at a time. The piece is the arg-max of the token
+/// logits (with `blank_bias` added to the blank's), and the jump is the arg-max of the duration
+/// logits. A blank that stays on its frame ends the frame, and so do MAX_SYMBOLS_PER_FRAME
+/// steps on one frame.
+///
+/// It is a state machine so that it can ride along with the beam search. When the beam
+/// expands a hypothesis with the same pieces on the frame the rider is on, that row's scores
+/// are also the rider's next step, so the rider needs no decoder call of its own
+/// (`beam_search`). `ride_until` runs the steps the beam doesn't. The rider is not an extra
+/// row in every beam call, because that row would cost something on every step, while a row
+/// the beam runs anyway costs nothing.
 struct Rider {
     s1: Vec<f32>,
     s2: Vec<f32>,
@@ -206,10 +223,10 @@ struct Rider {
     tokens: Vec<usize>,
     frames: Vec<u32>,
     blank_bias: f32,
-    /// Pieces emitted on the current frame.
-    symbols: usize,
-    /// Wants another decoder step on the current frame.
-    waiting: bool,
+    /// The encoder frame of the next step.
+    t: u32,
+    /// Steps taken on frame `t` so far (NeMo's symbols_added).
+    added: usize,
 }
 
 impl Rider {
@@ -221,40 +238,56 @@ impl Rider {
             tokens: Vec::new(),
             frames: Vec::new(),
             blank_bias,
-            symbols: 0,
-            waiting: false,
+            t: 0,
+            added: 0,
         }
     }
 
-    fn start_frame(&mut self) {
-        self.symbols = 0;
-        self.waiting = true;
-    }
-
-    /// One decoder step's result for this row (`logits`, new states): emit the best piece, or
-    /// end the frame on a blank or at `MAX_SYMBOLS_PER_FRAME`.
-    fn take(&mut self, logits: &[f32], blank: usize, t: u32, s1: &[f32], s2: &[f32]) {
-        let mut best = 0usize;
-        let mut best_v = f32::NEG_INFINITY;
-        for (i, &v) in logits.iter().enumerate() {
+    /// One step's result for this rider: `tokens` and `durations` are its row's logits; `s1`
+    /// and `s2` are the decoder states after it.
+    fn take(&mut self, tokens: &[f32], durations: &[f32], blank: usize, s1: &[f32], s2: &[f32]) {
+        let mut k = 0;
+        let mut best = f32::NEG_INFINITY;
+        for (i, &v) in tokens.iter().enumerate() {
             let v = if i == blank { v + self.blank_bias } else { v };
-            if v > best_v {
-                best_v = v;
-                best = i;
+            if v > best {
+                best = v;
+                k = i;
             }
         }
-        if best == blank {
-            self.waiting = false;
+        let skip = DURATIONS[argmax(durations)];
+        if k != blank {
+            self.tokens.push(k);
+            self.frames.push(self.t);
+            self.last = k as i32;
+            self.s1.copy_from_slice(s1);
+            self.s2.copy_from_slice(s2);
+        } else if skip == 0 {
+            // A blank that stays on its frame: NeMo moves on by one.
+            self.t += 1;
+            self.added = 0;
             return;
         }
-        self.tokens.push(best);
-        self.frames.push(t);
-        self.last = best as i32;
-        self.s1.copy_from_slice(s1);
-        self.s2.copy_from_slice(s2);
-        self.symbols += 1;
-        self.waiting = self.symbols < MAX_SYMBOLS_PER_FRAME;
+        self.added += 1;
+        self.t += skip;
+        if skip != 0 || self.added == MAX_SYMBOLS_PER_FRAME {
+            if self.added == MAX_SYMBOLS_PER_FRAME {
+                self.t += 1; // out of symbols on this frame: NeMo moves on one more
+            }
+            self.added = 0;
+        }
     }
+}
+
+/// The index of the largest value; the first of equal ones, as numpy's argmax.
+fn argmax(v: &[f32]) -> usize {
+    let mut best = 0;
+    for (i, &x) in v.iter().enumerate() {
+        if x > v[best] {
+            best = i;
+        }
+    }
+    best
 }
 
 fn log_add(a: f32, b: f32) -> f32 {
@@ -433,17 +466,19 @@ impl OpenThaiAsr {
         let short = audio.len() < 2 * SAMPLE_RATE as usize;
         let quiet = if self.pause_frames > 0 { crate::segment::quiet_frames(audio, SAMPLE_RATE as usize) } else { Vec::new() };
         let (ids, at, alternatives) = if self.beam > 0 && !short && mixed_english && !vocabulary.is_empty() {
-            // The greedy reading among the alternatives rides along in the beam's decoder calls.
-            let mut rider = with_alternatives.then(|| Rider::new(self.blank, -1.0));
-            let hyps = self.beam_search_all(&encoded, frames, self.beam, self.beam_blank_bias, vocabulary, rider.as_mut())?;
-            let alternatives = match rider {
-                Some(r) => self.alternatives(&hyps, r, &quiet, vocabulary),
-                None => Vec::new(),
+            let hyps = self.beam_search_all(&encoded, frames, self.beam, self.beam_blank_bias, vocabulary)?;
+            // The greedy reading among the alternatives: its own pass over the same frames.
+            let alternatives = if with_alternatives {
+                let mut r = Rider::new(self.blank, GREEDY_BLANK_BIAS);
+                self.ride_until(&encoded, frames, &mut r, frames)?;
+                self.alternatives(&hyps, r, &quiet, vocabulary)
+            } else {
+                Vec::new()
             };
             let (ids, at) = hyps.into_iter().next().map(|h| (h.tokens, h.frames)).unwrap_or_default();
             (ids, at, alternatives)
         } else {
-            let (ids, at) = self.greedy(&encoded, frames, if short { -2.5 } else { -1.0 })?;
+            let (ids, at) = self.greedy(&encoded, frames, if short { SHORT_BLANK_BIAS } else { GREEDY_BLANK_BIAS })?;
             (ids, at, Vec::new())
         };
         if std::env::var_os("POODPIM_TIMING").is_some() {
@@ -487,38 +522,30 @@ impl OpenThaiAsr {
     /// as (text, score with hotword bonus, score of the model alone). Text as `transcribe` gives.
     pub fn nbest(&mut self, audio: &[f32], vocabulary: &Hotwords) -> Result<Vec<(String, f32, f32)>> {
         let (encoded, frames, _) = self.encode(audio)?;
-        let hyps = self.beam_search_all(&encoded, frames, self.beam, self.beam_blank_bias, vocabulary, None)?;
+        let hyps = self.beam_search_all(&encoded, frames, self.beam, self.beam_blank_bias, vocabulary)?;
         let quiet = if self.pause_frames > 0 { crate::segment::quiet_frames(audio, SAMPLE_RATE as usize) } else { Vec::new() };
         Ok(hyps.into_iter().map(|h| (self.detokenize(&h.tokens, &h.frames, &quiet, vocabulary), h.score, h.plain)).collect())
     }
 
     fn greedy(&mut self, enc: &[f32], frames: usize, blank_bias: f32) -> Result<(Vec<usize>, Vec<u32>)> {
         let mut r = Rider::new(self.blank, blank_bias);
-        for t in 0..frames {
-            r.start_frame();
-            self.ride_alone(&enc[t * ENC_DIM..(t + 1) * ENC_DIM], t as u32, &mut r)?;
-        }
+        self.ride_until(enc, frames, &mut r, frames)?;
         Ok((r.tokens, r.frames))
     }
 
-    /// The rest of `r`'s steps on `frame`, in decoder calls of its own.
-    fn ride_alone(&mut self, frame: &[f32], t: u32, r: &mut Rider) -> Result<()> {
-        while r.waiting {
-            let s = self.step(frame, &[(r.last, &r.s1[..], &r.s2[..])])?;
-            r.take(s.tokens(0), self.blank, t, s.s1(0), s.s2(0));
+    /// `r`'s steps, in decoder calls of its own, until it reaches frame `until` (or the end).
+    fn ride_until(&mut self, enc: &[f32], frames: usize, r: &mut Rider, until: usize) -> Result<()> {
+        while (r.t as usize) < until.min(frames) {
+            let t = r.t as usize;
+            let s = self.step(&enc[t * ENC_DIM..(t + 1) * ENC_DIM], &[(r.last, &r.s1[..], &r.s2[..])])?;
+            r.take(s.tokens(0), s.durations(0), self.blank, s.s1(0), s.s2(0));
         }
         Ok(())
     }
 
-    /// Beam search over the RNN-T, with hotword biasing: each piece that continues a hotword
-    /// earns `bonus`, withdrawn if the match fails. All hypotheses of a step go through the
-    /// decoder in one batched call; scores are log-softmax. A hypothesis may emit up to
-    /// `BEAM_SYMBOLS_PER_FRAME` pieces in one 80 ms frame (fast speech needs more than one;
-    /// with a single one, letters went missing), but only while it can still make the beam.
-    ///
-    /// Every hypothesis left at the end, best first (an unfinished hotword match doesn't count).
-    /// `rider`, if given, is decoded greedily over the same frames along the way.
-    fn beam_search_all(&mut self, enc: &[f32], frames: usize, beam: usize, blank_bias: f32, hw: &Hotwords, mut rider: Option<&mut Rider>) -> Result<Vec<Hyp>> {
+    /// Beam search over the decoder with hotword biasing, one frame at a time. Every
+    /// hypothesis left at the end, best first (an unfinished hotword match doesn't count).
+    fn beam_search_all(&mut self, enc: &[f32], frames: usize, beam: usize, blank_bias: f32, hw: &Hotwords) -> Result<Vec<Hyp>> {
         const BEAM_SYMBOLS_PER_FRAME: usize = 3;
         let mut hyps = vec![Hyp {
             tokens: Vec::new(),
@@ -532,38 +559,28 @@ impl OpenThaiAsr {
         }];
         for t in 0..frames {
             let frame = &enc[t * ENC_DIM..(t + 1) * ENC_DIM];
-            if let Some(r) = rider.as_deref_mut() {
-                r.start_frame();
-            }
-            // Hypotheses that have ended this frame (with a blank), and ones that may go on.
             let mut ended: Vec<Hyp> = Vec::with_capacity(beam * 2);
             let mut active = std::mem::take(&mut hyps);
-            for step in 0..BEAM_SYMBOLS_PER_FRAME {
+            for round in 0..BEAM_SYMBOLS_PER_FRAME {
                 if active.is_empty() {
                     break;
                 }
-                let expanded = self.expand(frame, t as u32, &active, beam, blank_bias, hw, rider.as_deref_mut())?;
+                let expanded = self.expand(frame, t as u32, &active, beam, blank_bias, hw)?;
                 let mut going_on = Vec::new();
                 for (h, emitted) in expanded {
                     if emitted { going_on.push(h) } else { ended.push(h) }
                 }
                 ended = merge_and_prune(ended, beam, self.reserve);
-                // Only pursue a longer emission if it could still beat the beam's last place.
-                // (or the reserve's last place, by plain score).
                 let floor = if ended.len() >= beam { ended[beam - 1].score } else { f32::NEG_INFINITY };
                 let plain_floor = nth_best_plain(&ended, self.reserve);
                 going_on.retain(|h| h.score > floor || h.plain > plain_floor);
                 active = merge_and_prune(going_on, beam, self.reserve);
-                if step + 1 == BEAM_SYMBOLS_PER_FRAME {
-                    ended.append(&mut active); // out of symbols: move on without a blank
+                if round + 1 == BEAM_SYMBOLS_PER_FRAME {
+                    ended.append(&mut active);
                 }
             }
             hyps = merge_and_prune(ended, beam, self.reserve);
-            if let Some(r) = rider.as_deref_mut() {
-                self.ride_alone(frame, t as u32, r)?;
-            }
         }
-        // An unfinished hotword match doesn't count.
         for h in &mut hyps {
             h.score -= hw.pending(h.ctx);
         }
@@ -572,21 +589,12 @@ impl OpenThaiAsr {
     }
 
     /// One decoder call for all `hyps` on `frame`: for each, the blank extension (emitted =
-    /// false, same state) and the `beam` best pieces (emitted = true, new state). A `rider` still
-    /// waiting on this frame, with the same pieces as one of `hyps`, takes its step from that row.
-    #[allow(clippy::too_many_arguments)]
-    fn expand(&mut self, frame: &[f32], t: u32, hyps: &[Hyp], beam: usize, blank_bias: f32, hw: &Hotwords, rider: Option<&mut Rider>) -> Result<Vec<(Hyp, bool)>> {
-        let rider = rider.filter(|r| r.waiting).and_then(|r| {
-            let row = hyps.iter().position(|h| h.last == r.last && h.tokens == r.tokens)?;
-            Some((r, row))
-        });
+    /// false) and the `beam` best pieces (emitted = true, new state).
+    fn expand(&mut self, frame: &[f32], t: u32, hyps: &[Hyp], beam: usize, blank_bias: f32, hw: &Hotwords) -> Result<Vec<(Hyp, bool)>> {
         let s = {
             let rows: Vec<(i32, &[f32], &[f32])> = hyps.iter().map(|h| (h.last, &h.s1[..], &h.s2[..])).collect();
             self.step(frame, &rows)?
         };
-        if let Some((r, i)) = rider {
-            r.take(s.tokens(i), self.blank, t, s.s1(i), s.s2(i));
-        }
         let mut out = Vec::with_capacity(hyps.len() * (beam + 1));
         for (i, h) in hyps.iter().enumerate() {
             let logits = s.tokens(i);
@@ -706,6 +714,67 @@ mod tests {
         let (enc, frames, _) = asr.encode(&vec![0.0; SAMPLE_RATE as usize]).unwrap();
         assert_eq!(frames, 13, "1 s: 101 feature frames, subsampled 8 times");
         assert_eq!(enc.len(), frames * ENC_DIM);
+    }
+
+    /// One step's logits for 3 pieces + blank (id 3): `best` scores 1, the rest 0; the
+    /// duration logits pick DURATIONS[`skip`].
+    fn feed(r: &mut Rider, best: usize, skip: usize) {
+        let mut tok = vec![0.0; 4];
+        tok[best] = 1.0;
+        let mut dur = vec![0.0; DURATIONS.len()];
+        dur[skip] = 1.0;
+        let state = vec![best as f32; STATE_LEN];
+        r.take(&tok, &dur, 3, &state, &state);
+    }
+
+    #[test]
+    fn greedy_tdt_steps_as_nemo_does() {
+        let mut r = Rider::new(3, 0.0);
+        feed(&mut r, 1, 0); // a piece on frame 0, staying there
+        feed(&mut r, 2, 2); // a piece on frame 0, moving on 2
+        assert_eq!((r.tokens.clone(), r.frames.clone(), r.t, r.added), (vec![1, 2], vec![0, 0], 2, 0));
+        feed(&mut r, 3, 0); // a blank that stays: the frame ends
+        assert_eq!((r.t, r.added), (3, 0));
+        feed(&mut r, 3, 3); // a blank moving on 3
+        assert_eq!(r.t, 6);
+        assert_eq!(r.last, 2);
+        assert_eq!(r.s1[0], 2.0, "a blank keeps the state of the last piece");
+    }
+
+    #[test]
+    fn at_most_ten_pieces_on_one_frame() {
+        let mut r = Rider::new(3, 0.0);
+        for _ in 0..9 {
+            feed(&mut r, 1, 0);
+        }
+        assert_eq!((r.t, r.added), (0, 9));
+        feed(&mut r, 1, 0);
+        assert_eq!((r.t, r.added, r.tokens.len()), (1, 0, 10), "the 10th moves on one frame");
+        // NeMo adds that frame even when the 10th step moved on by itself.
+        let mut r = Rider::new(3, 0.0);
+        for _ in 0..9 {
+            feed(&mut r, 1, 0);
+        }
+        feed(&mut r, 1, 2);
+        assert_eq!(r.t, 3);
+    }
+
+    #[test]
+    fn the_blank_bias_tips_close_calls() {
+        let tok = [0.0, 0.5, 0.0, 1.0]; // blank (3) ahead by 0.5
+        let dur = [0.0, 1.0, 0.0, 0.0, 0.0];
+        let state = vec![0.0; STATE_LEN];
+        let mut r = Rider::new(3, 0.0);
+        r.take(&tok, &dur, 3, &state, &state);
+        assert!(r.tokens.is_empty());
+        let mut r = Rider::new(3, GREEDY_BLANK_BIAS);
+        r.take(&tok, &dur, 3, &state, &state);
+        assert_eq!(r.tokens, [1]);
+    }
+
+    #[test]
+    fn argmax_takes_the_first_of_equals() {
+        assert_eq!(argmax(&[0.0, 2.0, 2.0, 1.0]), 1);
     }
 
     #[test]
