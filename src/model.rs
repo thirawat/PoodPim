@@ -2,6 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
+/// The model files the app loads (OpenThai2.1 ASR Edge).
+pub const ENCODER: &str = "encoder.onnx";
+pub const DECODER: &str = "decoder_joint.onnx";
+pub const TOKENIZER: &str = "tokenizer.model";
+
 #[cfg(feature = "desktop")]
 pub use download::{download, download_decoder_int8, remote_sizes};
 
