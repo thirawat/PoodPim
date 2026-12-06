@@ -572,9 +572,12 @@ impl OpenThaiAsr {
     }
 
     /// TDT beam search with hotword boosting, as asr-eval's prototype (lab/ot21/ot21.py
-    /// `_beam`). Every hypothesis carries its frame. Each step expands all live hypotheses on
-    /// the earliest frame in one batched decoder call. Scores are the log-softmax of the token
-    /// logits plus the log-softmax of the duration logits:
+    /// `_beam`) but for one thing: an unfinished hotword match's bonus is withdrawn as soon as
+    /// a hypothesis finishes, so finished ones are pruned on the scores they end with (the
+    /// prototype withdraws it only at the end, after pruning). Every hypothesis carries its
+    /// frame. Each step expands all live hypotheses on the earliest frame in one batched
+    /// decoder call. Scores are the log-softmax of the token logits plus the log-softmax of the
+    /// duration logits:
     /// - a blank moves a hypothesis on by its best duration of 1 or more;
     /// - each of the `beam` best pieces is emitted with its best duration, 0 included; 0 keeps
     ///   it on the frame, with at most MAX_SYMBOLS_PER_FRAME pieces there.
@@ -584,12 +587,12 @@ impl OpenThaiAsr {
     /// and each frame keeps `beam` + `reserve` (`prune`). A hypothesis at or past the last
     /// frame is finished.
     ///
-    /// Returns every finished hypothesis, best first; an unfinished hotword match doesn't
-    /// count. If `rider` is given, it is decoded greedily over the same frames along the way,
-    /// one step in each call that finds it on or behind the beam's frame: from the beam's row
-    /// where the pieces match, else as an extra row. It never waits on the beam, nor the beam
-    /// on it, so both loops end as they would alone: each step moves a hypothesis (or the
-    /// rider) on a frame or adds a piece, at most MAX_SYMBOLS_PER_FRAME per frame.
+    /// Returns the finished hypotheses that survive pruning, best first. If `rider` is given,
+    /// it is decoded greedily over the same frames along the way, one step in each call that
+    /// finds it on or behind the beam's frame: from the beam's row where the pieces match, else
+    /// as an extra row. It never waits on the beam, nor the beam on it, so both loops end as
+    /// they would alone: each step moves a hypothesis (or the rider) on a frame or adds a
+    /// piece, at most MAX_SYMBOLS_PER_FRAME per frame.
     fn beam_search(&mut self, enc: &[f32], frames: usize, hw: &Hotwords, mut rider: Option<&mut Rider>) -> Result<Vec<Hyp>> {
         if frames == 0 {
             return Ok(Vec::new());
@@ -666,7 +669,12 @@ impl OpenThaiAsr {
                 pool.append(&mut emits);
             }
             let (finished, going): (Vec<Hyp>, Vec<Hyp>) = pool.into_iter().partition(|h| h.t >= end);
-            done.extend(finished);
+            // An unfinished hotword match doesn't count: its bonus is withdrawn as the
+            // hypothesis finishes, before it is pruned against the others.
+            done.extend(finished.into_iter().map(|mut h| {
+                h.score -= hw.pending(h.ctx);
+                h
+            }));
             // Merge on (pieces, frame); prune each frame on its own, frames in order of first
             // appearance (as the prototype's dict).
             let merged = merge(going, true);
@@ -687,10 +695,6 @@ impl OpenThaiAsr {
         }
         if let Some(r) = rider {
             self.ride_until(enc, frames, r, frames)?;
-        }
-        // An unfinished hotword match doesn't count.
-        for h in &mut done {
-            h.score -= hw.pending(h.ctx);
         }
         done.sort_by(|a, b| b.score.total_cmp(&a.score));
         Ok(done)
