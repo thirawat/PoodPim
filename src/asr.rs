@@ -357,6 +357,19 @@ fn merge(mut hyps: Vec<Hyp>, by_frame: bool) -> Vec<Hyp> {
 /// one out of a small beam, and the speech they replaced was lost: with OpenThai2.0,
 /// "…ดูก่อนแล้วค่อยเขียนโค้ด…" was decoded as "Cwindows". The reserve keeps the model's own
 /// best reading alive.
+/// Moves the hypotheses at or past the last frame `end` from `pool` to `done` and returns the
+/// others. An unfinished hotword match doesn't count: its bonus is withdrawn as the hypothesis
+/// finishes, before `done` is merged and pruned (to `beam` + `reserve`) on the scores they end with.
+fn finish(pool: Vec<Hyp>, done: &mut Vec<Hyp>, end: u32, hw: &Hotwords, beam: usize, reserve: usize) -> Vec<Hyp> {
+    let (finished, going): (Vec<Hyp>, Vec<Hyp>) = pool.into_iter().partition(|h| h.t >= end);
+    done.extend(finished.into_iter().map(|mut h| {
+        h.score -= hw.pending(h.ctx);
+        h
+    }));
+    *done = prune(merge(std::mem::take(done), false), beam, reserve);
+    going
+}
+
 fn prune(mut hyps: Vec<Hyp>, beam: usize, reserve: usize) -> Vec<Hyp> {
     if hyps.len() <= beam {
         return hyps;
@@ -668,13 +681,7 @@ impl OpenThaiAsr {
                 pool.push(Hyp { t: t + DURATIONS[j], sym: 0, score: h.score + sb, plain: h.plain + sb, ..h });
                 pool.append(&mut emits);
             }
-            let (finished, going): (Vec<Hyp>, Vec<Hyp>) = pool.into_iter().partition(|h| h.t >= end);
-            // An unfinished hotword match doesn't count: its bonus is withdrawn as the
-            // hypothesis finishes, before it is pruned against the others.
-            done.extend(finished.into_iter().map(|mut h| {
-                h.score -= hw.pending(h.ctx);
-                h
-            }));
+            let going = finish(pool, &mut done, end, hw, beam, reserve);
             // Merge on (pieces, frame); prune each frame on its own, frames in order of first
             // appearance (as the prototype's dict).
             let merged = merge(going, true);
@@ -691,7 +698,6 @@ impl OpenThaiAsr {
                 left = other;
                 live.extend(prune(same, beam, reserve));
             }
-            done = prune(merge(done, false), beam, reserve);
         }
         if let Some(r) = rider {
             self.ride_until(enc, frames, r, frames)?;
@@ -746,6 +752,31 @@ mod tests {
 
     fn firsts(v: &[Hyp]) -> Vec<usize> {
         v.iter().map(|h| h.tokens[0]).collect()
+    }
+
+    #[test]
+    fn a_hotword_half_matched_at_the_last_frame_loses_its_bonus_before_pruning() {
+        let (hw, bonus, end) = (Hotwords::new("Nvidia"), 1.5, 10);
+        // Hypothesis 1 ends on "▁Nv", half of Nvidia: its score carries a bonus not yet earned.
+        let (ctx, delta) = hw.advance(Default::default(), "▁Nv", bonus);
+        assert!(delta == bonus && hw.pending(ctx) == bonus);
+        let mut half = hyp(&[1], end, -1.0 + delta, -1.0);
+        half.ctx = ctx;
+        let plain = hyp(&[2], end, -0.8, -0.8);
+        let going = hyp(&[3], end - 1, -0.1, -0.1);
+
+        let mut done = Vec::new();
+        let live = finish(vec![half, plain, going], &mut done, end, &hw, 1, 0);
+        assert_eq!(firsts(&live), [3], "one not at the last frame goes on");
+        assert_eq!(firsts(&done), [2], "with its bonus (0.5) the half match would have beaten -0.8 and been kept");
+
+        // Kept (beam 2), it ends on the model's score alone.
+        let mut half = hyp(&[1], end + 2, -1.0 + delta, -1.0);
+        half.ctx = ctx;
+        let mut done = Vec::new();
+        finish(vec![half, hyp(&[2], end, -0.8, -0.8)], &mut done, end, &hw, 2, 0);
+        assert_eq!(firsts(&done), [2, 1]);
+        assert!((done[1].score - -1.0).abs() < 1e-6, "{}", done[1].score);
     }
 
     #[test]
