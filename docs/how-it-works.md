@@ -253,6 +253,8 @@ file is checked against its SHA-256 before use.
     is empty. Only known 2.0 files are deleted. Links are never followed: a link is removed,
     never what it points to, and if the folder itself is a link nothing in it is touched.
     Any other file stays.
+  - With the team server (Lambda) chosen, no 2.1 load comes, so the same delete runs once at
+    start instead.
   - Windows won't delete a file that is still open. Such a file is tried again at the next
     start; `.remove-2.0` in the data folder marks that.
 - **Licence.** The model is under the OpenThai Community License 1.0. It is free for personal

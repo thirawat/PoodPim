@@ -539,7 +539,8 @@ pub fn run() -> Result<()> {
                 } else if app.state == State::Idle {
                     app.announce_ready();
                 }
-                // OpenThai2.0's files that couldn't be deleted last time (Windows: still open).
+                // OpenThai2.0's files that couldn't be deleted last time (Windows: still open),
+                // or, with the team server, all of them: no 2.1 load is coming to do it.
                 app.remove_old_model(true);
                 if update::supported() {
                     let p = proxy.clone();
@@ -1246,15 +1247,17 @@ impl App {
     }
 
     /// Deletes OpenThai2.0's files (model::remove_old_model): after 2.1 has loaded, or at
-    /// start (`retry`) only if an earlier try left some. Not with POODPIM_MODEL_DIR (a test or
-    /// eval setup): then the data folder's 2.0 copy isn't this run's to delete. File deletes
-    /// only, on the event loop: no thread, no event.
-    fn remove_old_model(&self, retry: bool) {
+    /// start (`at_start`, once per run, from Init) if an earlier try left some, or if the
+    /// backend isn't Local (no 2.1 load will come) and they are there. Not with
+    /// POODPIM_MODEL_DIR (a test or eval setup): then the data folder's 2.0 copy isn't this
+    /// run's to delete. File deletes only, on the event loop: no thread, no event.
+    fn remove_old_model(&self, at_start: bool) {
         if std::env::var_os("POODPIM_MODEL_DIR").is_some() {
             return;
         }
         let data = model::app_dir(dirs::data_dir());
-        if retry && !data.join(model::OLD_MARKER).exists() {
+        let unused = self.cfg.backend != Backend::Local && model::has_old_model(&data);
+        if at_start && !unused && !data.join(model::OLD_MARKER).exists() {
             return;
         }
         if model::remove_old_model(&data, &model::model_dir()) == model::OldModel::Retry {
