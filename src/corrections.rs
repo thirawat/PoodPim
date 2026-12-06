@@ -132,10 +132,10 @@ pub fn space_thai_latin(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     let mut prev: Option<char> = None;
     for c in text.chars() {
-        if let Some(p) = prev {
-            if (is_thai(p) && latin(c) && c != '%') || (latin(p) && is_thai(c)) {
-                out.push(' ');
-            }
+        if let Some(p) = prev
+            && ((is_thai(p) && latin(c) && c != '%') || (latin(p) && is_thai(c)))
+        {
+            out.push(' ');
         }
         out.push(c);
         prev = Some(c);

@@ -285,6 +285,7 @@ impl OpenThaiAsr {
 
     /// `warm_up`: run the model twice on noise so the first real dictation is fast. Not worth
     /// it when real speech follows straight away (loading again after being freed when idle).
+    #[allow(clippy::result_large_err)] // ort's builder error, mapped to anyhow straight away
     pub fn load_with(dir: &Path, warm_up: bool) -> Result<Self> {
         let env = environment()?;
         let env_n = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);

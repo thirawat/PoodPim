@@ -262,10 +262,10 @@ impl Overlay {
 
     /// Advances the animation. Returns true while it should be called again soon (~30 fps).
     pub fn tick(&mut self) -> bool {
-        if let Some(d) = if self.glow.is_empty() { self.phase.linger() } else { Some(GLOW_LINGER) } {
-            if self.since.elapsed() >= d {
-                self.set(Phase::Hidden);
-            }
+        if let Some(d) = if self.glow.is_empty() { self.phase.linger() } else { Some(GLOW_LINGER) }
+            && self.since.elapsed() >= d
+        {
+            self.set(Phase::Hidden);
         }
         if self.phase == Phase::Hidden {
             return false;
