@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "desktop")]
-pub use download::{download, remote_sizes};
+pub use download::{download, remote_sizes, remove_damaged};
 
 /// The model's licence in one line, for the command line (`poodpim download`). The app's
 /// prompt has the same in Thai.
@@ -246,9 +246,37 @@ fn have_good_copy(dest: &Path, size: u64, sha256: &str) -> Result<bool> {
     if sha256_of(dest)? == sha256 {
         return Ok(true);
     }
-    eprintln!("{} is damaged: downloading it again", dest.display());
+    eprintln!("{} is damaged: deleted", dest.display());
     std::fs::remove_file(dest)?;
     Ok(false)
+}
+
+/// After the model failed to load with all its files there: checks the files the app loads
+/// against their SHA-256 and deletes the damaged ones, so that `is_ready` is false and the
+/// download is offered again. Returns the names deleted. Hashes the model (about 0.5 s): call
+/// it off the event loop, once per failed load.
+pub fn remove_damaged(dir: &Path) -> Result<Vec<&'static str>> {
+    let loaded: Vec<_> = FILES.iter().filter(|f| [ENCODER, DECODER, TOKENIZER].contains(&f.0)).map(|f| (f.0, f.2, f.3)).collect();
+    remove_damaged_of(dir, &loaded)
+}
+
+/// `remove_damaged` for `files`: (name, size, SHA-256). A file that isn't there is left to the
+/// download; one of the wrong size or with the wrong SHA-256 is deleted.
+fn remove_damaged_of(dir: &Path, files: &[(&'static str, u64, &str)]) -> Result<Vec<&'static str>> {
+    let mut gone = Vec::new();
+    for &(name, size, sha) in files {
+        let path = dir.join(name);
+        if !path.is_file() || have_good_copy(&path, size, sha)? {
+            continue;
+        }
+        // have_good_copy deleted a damaged copy of the right size; one of another size goes here.
+        if path.exists() {
+            eprintln!("{} is the wrong size: deleted", path.display());
+            std::fs::remove_file(&path)?;
+        }
+        gone.push(name);
+    }
+    Ok(gone)
 }
 
 /// When `fetch` stops trying.
@@ -405,7 +433,7 @@ fn sha256_of(path: &Path) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_TRIES, Tries, have_good_copy, sha256_of};
+    use super::{DECODER, ENCODER, MAX_TRIES, TOKENIZER, Tries, have_good_copy, is_ready, remove_damaged, remove_damaged_of, sha256_of};
 
     #[test]
     fn a_download_that_keeps_getting_somewhere_still_ends() {
@@ -449,6 +477,43 @@ mod tests {
         assert!(!have_good_copy(&f, 10, &sha).unwrap());
         assert!(!f.exists(), "the damaged copy is deleted, so that it is downloaded again");
         assert!(!have_good_copy(&f, 10, &sha).unwrap(), "not there");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("poodpim-damaged-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn after_a_failed_load_only_damaged_files_go() {
+        let d = temp("some");
+        for (f, bytes) in [("good", "good bytes"), ("flipped", "bad! bytes"), ("short", "short"), ("mine.txt", "x")] {
+            std::fs::write(d.join(f), bytes).unwrap();
+        }
+        let good = sha256_of(&d.join("good")).unwrap();
+        let files = [("good", 10, good.as_str()), ("flipped", 10, good.as_str()), ("short", 10, good.as_str()), ("missing", 10, good.as_str())];
+        assert_eq!(remove_damaged_of(&d, &files).unwrap(), ["flipped", "short"]);
+        assert!(d.join("good").exists() && d.join("mine.txt").exists());
+        assert!(!d.join("flipped").exists() && !d.join("short").exists(), "damaged copies go, of any size");
+        assert_eq!(remove_damaged_of(&d, &files).unwrap(), Vec::<&str>::new(), "nothing left to delete");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_damaged_model_is_no_longer_ready() {
+        let d = temp("model");
+        for f in [ENCODER, DECODER, TOKENIZER, "meta.json"] {
+            std::fs::write(d.join(f), b"not the model").unwrap();
+        }
+        assert!(is_ready(&d));
+        let mut gone = remove_damaged(&d).unwrap();
+        gone.sort();
+        assert_eq!(gone, [DECODER, ENCODER, TOKENIZER], "only the files the app loads are checked");
+        assert!(!is_ready(&d), "so the download is offered again");
+        assert!(d.join("meta.json").exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

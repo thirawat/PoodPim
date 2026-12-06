@@ -85,6 +85,9 @@ enum UserEvent {
     Hotkey(HotkeyEvent, Instant),
     Menu(MenuEvent),
     ModelLoaded(u64, Result<Arc<Mutex<OpenThaiAsr>>, String>),
+    /// The model failed to load and these of its files were damaged, so they were deleted:
+    /// it is to be downloaded again (sent instead of ModelLoaded).
+    ModelDamaged(u64, Vec<&'static str>),
     /// A message from the Settings window's page (JSON, see assets/settings.html).
     Settings(String),
     /// The model freed when idle was loaded again for a recording (see `asleep`).
@@ -859,6 +862,20 @@ impl App {
             let t = Instant::now();
             let r = OpenThaiAsr::load(&dir).map(|a| Arc::new(Mutex::new(a))).map_err(|e| format!("{e:#}"));
             eprintln!("model loaded in {:.1} s (with warm-up)", t.elapsed().as_secs_f32());
+            // A file damaged on disk fails every load: check them, once per (user-started) load
+            // that fails, here off the event loop. The damaged ones are deleted, and the app
+            // then needs the model again, offered as on first use: never downloaded by itself.
+            if let Err(e) = &r {
+                match model::remove_damaged(&dir) {
+                    Ok(gone) if !gone.is_empty() => {
+                        eprintln!("loading the model: {e}");
+                        let _ = p.send_event(UserEvent::ModelDamaged(generation, gone));
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!("checking the model files: {e:#}"),
+                }
+            }
             let _ = p.send_event(UserEvent::ModelLoaded(generation, r));
         });
     }
@@ -905,6 +922,15 @@ impl App {
                     }
                     Err(e) => self.fail(&e),
                 }
+            }
+            UserEvent::ModelDamaged(generation, gone) => {
+                if generation != self.load_gen || self.cfg.backend != Backend::Local {
+                    return;
+                }
+                eprintln!("damaged model files deleted: {}", gone.join(", "));
+                self.state = State::NeedsModel;
+                self.status_text = "Model damaged: download it again".into();
+                self.offer_download();
             }
             UserEvent::ModelWoke(generation, r) => {
                 if generation != self.load_gen || self.cfg.backend != Backend::Local || !self.asleep {

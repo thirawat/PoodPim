@@ -424,20 +424,27 @@ fn uninstall() -> Result<()> {
 
 fn download() -> Result<()> {
     let dir = model::model_dir();
-    if model::is_ready(&dir) {
-        out!("model already in {}", dir.display());
-        return Ok(());
+    // Already there: download() checks each file's SHA-256 (about 0.5 s) and fetches only a
+    // damaged one again, so a model that fails to load can be mended from here.
+    let present = model::is_ready(&dir);
+    if present {
+        out!("checking the model in {}", dir.display());
+    } else {
+        out!("downloading to {}", dir.display());
+        out!("{}", model::LICENCE_NOTE);
     }
-    out!("downloading to {}", dir.display());
-    out!("{}", model::LICENCE_NOTE);
-    let last = std::cell::Cell::new(0u64);
+    let last = std::cell::Cell::new(None::<u64>);
     model::download(&dir, &|done, total| {
         let pct = (done * 100).checked_div(total).unwrap_or(0);
-        if pct != last.get() {
-            last.set(pct);
+        if last.get() != Some(pct) {
+            last.set(Some(pct));
             eprint!("\r{pct:3}%  {}", model::progress_text(done, total));
         }
     })?;
-    eprintln!("\ndone");
+    if present && last.get().is_none() {
+        out!("model already in {}: all files checked", dir.display());
+    } else {
+        eprintln!("\ndone");
+    }
     Ok(())
 }
