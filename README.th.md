@@ -17,7 +17,7 @@
 <p align="center">
   <a href="https://github.com/thirawat/PoodPim/releases/latest"><img alt="เวอร์ชันล่าสุด" src="https://img.shields.io/github/v/release/thirawat/PoodPim?color=0FA3A0&label=release"></a>
   <img alt="macOS 13.4 ขึ้นไป (ชิป Apple) และ Windows 10/11" src="https://img.shields.io/badge/macOS%2013.4%2B%20%C2%B7%20Windows%2010%2F11-0B4F72">
-  <a href="https://openthai.ai/openthai2p0-asr-streaming?ref=powered-by"><img src="https://openthai.ai/img/badges/powered-by-openthai-asr.svg?v=2" alt="Powered by OpenThai ASR" height="20"></a>
+  <a href="https://openthai.ai/openthai2p1-asr-edge?ref=powered-by"><img src="https://openthai.ai/img/badges/powered-by-openthai-asr.svg?v=2" alt="Powered by OpenThai ASR" height="20"></a>
 </p>
 
 <p align="center">
@@ -53,7 +53,7 @@ irm https://raw.githubusercontent.com/thirawat/PoodPim/main/install.ps1 | iex
 คำสั่งนี้จะดาวน์โหลด PoodPim เวอร์ชันล่าสุด ตรวจว่าไฟล์ไม่เสียหาย ติดตั้ง และเปิดแอปให้เอง
 - ไม่ต้องลากแอปเอง และไม่ต้องกด "Open Anyway"
 - บน Windows จะมีทางลัดใน Start menu ให้ ถ้าเครื่องยังไม่มี Microsoft Visual C++ Runtime คำสั่งจะติดตั้งให้ (Windows จะถามสิทธิ์ ให้กด Yes)
-- เปิดแอปครั้งแรก แอปจะถามให้ดาวน์โหลดโมเดลถอดเสียง (1 GB ครั้งเดียว)
+- เปิดแอปครั้งแรก แอปจะถามให้ดาวน์โหลดโมเดลถอดเสียง (141 MB ครั้งเดียว)
 
 ถ้าไม่สะดวกใช้คำสั่ง ดาวน์โหลดไฟล์ zip จาก[หน้า releases](https://github.com/thirawat/PoodPim/releases/latest) แล้วทำตามไฟล์ `README-TH.txt` ในนั้น
 
@@ -142,14 +142,14 @@ PoodPim.exe เป็นแอปแบบมีหน้าต่าง บน 
 สิ่งที่ AI หรือสคริปต์ควรรู้:
 - **ผลลัพธ์** ออกทาง stdout ไฟล์ละหนึ่งบรรทัด คั่นด้วย tab: ชื่อไฟล์, ความยาวเสียง, จำนวนท่อน, เวลาที่ใช้ถอด, ข้อความ
 - **ความคืบหน้าและ error** ออกทาง stderr ถ้ามีไฟล์ไหนอ่านไม่ได้หรืออ่านได้ไม่ครบ คำสั่งจะจบด้วย exit code 1 (ไฟล์อื่นยังถูกถอดตามปกติ)
-- **โมเดล** ใช้ตัวเดียวกับแอป ถอดในเครื่อง ต้องดาวน์โหลดไว้แล้ว (`poodpim download`) ระหว่างถอดใช้หน่วยความจำเพิ่มราว 1–2 GB นอกเหนือจากตัวแอป
+- **โมเดล** ใช้ตัวเดียวกับแอป ถอดในเครื่อง ต้องดาวน์โหลดไว้แล้ว (`poodpim download`) ระหว่างถอดใช้หน่วยความจำเพิ่มราว 0.5 GB นอกเหนือจากตัวแอป
 - **คำศัพท์ของฉัน** ถูกใช้ด้วยอัตโนมัติ แต่ **แก้คำ** ต้องใส่ `--corrections <ไฟล์>` เอง ดู path ของไฟล์ได้จาก `poodpim config`
 - `--thai-only`, `--no-digits`, `--no-vocabulary` ตรงกับตัวเลือกใน Settings ส่วน `--server` ใช้เซิร์ฟเวอร์ของทีมแทน
 
 | คำสั่ง | ทำอะไร |
 |---|---|
 | `poodpim transcribe <ไฟล์>...` | ถอดเสียงจากไฟล์ |
-| `poodpim download [--check]` | ดาวน์โหลดโมเดล (~1 GB) |
+| `poodpim download [--check]` | ดาวน์โหลดโมเดล (141 MB) |
 | `poodpim config` | ดูการตั้งค่าและตำแหน่งไฟล์ (ไม่แสดง API key) |
 | `poodpim backend local\|lambda` | เลือกถอดในเครื่องหรือใช้เซิร์ฟเวอร์ |
 | `echo "$KEY" \| poodpim server <url>` | ตั้งเซิร์ฟเวอร์ของทีมและ API key |
@@ -163,7 +163,7 @@ PoodPim.exe เป็นแอปแบบมีหน้าต่าง บน 
 |---|---|---|
 | ถอดที่ไหน | เครื่องนี้ | AWS Lambda ในบัญชี AWS ของทีมคุณเอง (กรุงเทพฯ) |
 | ประโยค 6 วินาที | ~0.3 วินาที | ~0.9 วินาที (ครั้งแรกหลังไม่ได้ใช้ ~10 นาที รอเพิ่มราว 13 วินาที) |
-| ต้องมี | โมเดล 1 GB และ RAM ราว 1 GB | อินเทอร์เน็ต, URL และ API key จากคนดูแลเซิร์ฟเวอร์ |
+| ต้องมี | โมเดล 141 MB และ RAM ราว 0.5 GB | อินเทอร์เน็ต, URL และ API key จากคนดูแลเซิร์ฟเวอร์ |
 | เสียงออกนอกเครื่อง | ไม่ | ใช่ (HTTPS ไปที่บัญชี AWS ของทีม) |
 | ค่าใช้จ่าย | ฟรี | ค่า AWS หลักสิบบาทต่อคนต่อเดือน แล้วแต่การใช้งาน |
 
@@ -216,11 +216,11 @@ PoodPim.exe เป็นแอปแบบมีหน้าต่าง บน 
 
 ## ขอบคุณ
 
-ถอดเสียงด้วยโมเดล [OpenThai2.0-ASR-Streaming](https://huggingface.co/iapp/OpenThai2.0-ASR-Streaming-ONNX)
-ของ iApp Technology ในโครงการ OpenThai ที่เปิดให้ใช้ฟรี
+ถอดเสียงด้วยโมเดล [OpenThai2.1 ASR Edge](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205)
+ของ iApp Technology ในโครงการ OpenThai
 
 ## สัญญาอนุญาต
 
 - **โค้ด โลโก้ และภาพตัวอย่างของ PoodPim:** [MIT](LICENSE) นำไปใช้ แก้ไข หรือแจกต่อได้ รวมถึงใช้เชิงพาณิชย์ ขอแค่คงข้อความลิขสิทธิ์ไว้
 - **ไลบรารีที่อยู่ในแอป:** ดูรายการและสัญญาอนุญาตได้ใน [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) ซึ่งติดไปกับตัวแอปด้วย
-- **โมเดลถอดเสียง:** ไม่ได้อยู่ใน repo นี้ แอปดาวน์โหลดจาก Hugging Face และใช้สัญญาอนุญาตของโมเดลเอง คือ OpenMDW-1.1
+- **โมเดลถอดเสียง** [OpenThai2.1 ASR Edge](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205) ของ iApp Technology ไม่ได้อยู่ใน repo นี้และไม่ได้ฝังอยู่ในแอป แอปดาวน์โหลดจาก Hugging Face พร้อมไฟล์ `LICENSE` และ `NOTICE` ของโมเดล ใช้สัญญาอนุญาต OpenThai Community License 1.0: ใช้ฟรีสำหรับงานส่วนตัว งานวิจัย และการทดลอง และใช้เชิงพาณิชย์ได้ฟรีถ้าองค์กรมีรายได้ไม่เกิน 10 ล้านดอลลาร์สหรัฐต่อปี องค์กรที่ใหญ่กว่านั้นต้องขอ Enterprise License จาก iApp ก่อนใช้เชิงพาณิชย์ (sale@iapp.co.th)

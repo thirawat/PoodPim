@@ -17,7 +17,7 @@
 <p align="center">
   <a href="https://github.com/thirawat/PoodPim/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/thirawat/PoodPim?color=0FA3A0&label=release"></a>
   <img alt="macOS 13.4+ (Apple silicon) and Windows 10/11" src="https://img.shields.io/badge/macOS%2013.4%2B%20%C2%B7%20Windows%2010%2F11-0B4F72">
-  <a href="https://openthai.ai/openthai2p0-asr-streaming?ref=powered-by"><img src="https://openthai.ai/img/badges/powered-by-openthai-asr.svg?v=2" alt="Powered by OpenThai ASR" height="20"></a>
+  <a href="https://openthai.ai/openthai2p1-asr-edge?ref=powered-by"><img src="https://openthai.ai/img/badges/powered-by-openthai-asr.svg?v=2" alt="Powered by OpenThai ASR" height="20"></a>
 </p>
 
 <p align="center">
@@ -54,7 +54,7 @@ irm https://raw.githubusercontent.com/thirawat/PoodPim/main/install.ps1 | iex
 
 The installer downloads the latest release, checks it, installs it and opens it (on Windows
 it also installs the Microsoft Visual C++ Runtime if the PC lacks it). On first start the app
-offers to download the speech model (1 GB, once). The zips on the
+offers to download the speech model (141 MB, once). The zips on the
 [releases page](https://github.com/thirawat/PoodPim/releases) work too, but macOS and Windows
 will ask whether to trust them.
 
@@ -149,7 +149,7 @@ What a program needs to know:
 - **Progress and errors** go to stderr. The exit code is 1 if any file couldn't be read, or
   was read only partly; the other files are still done.
 - **Model:** the same as the app's, on this computer. It must be downloaded
-  (`poodpim download`). While it runs it uses 1–2 GB of memory on top of the app.
+  (`poodpim download`). While it runs it uses about 0.5 GB of memory on top of the app.
 - **Your vocabulary** from the app is used. Your corrections aren't, unless you pass
   `--corrections <file>`; `poodpim config` shows where the file is.
 - `--thai-only`, `--no-digits` and `--no-vocabulary` match the app's settings; `--server`
@@ -158,7 +158,7 @@ What a program needs to know:
 | Command | Does |
 |---|---|
 | `poodpim transcribe <file>...` | transcribe files |
-| `poodpim download [--check]` | download the model (~1 GB) |
+| `poodpim download [--check]` | download the model (141 MB) |
 | `poodpim config` | show settings and file locations (API key hidden) |
 | `poodpim backend local\|lambda` | choose where speech is transcribed |
 | `echo "$KEY" \| poodpim server <url>` | set the team server and its API key |
@@ -170,7 +170,7 @@ What a program needs to know:
 |---|---|---|
 | Where | this computer | your team's own AWS account (Bangkok region) |
 | 6 s sentence | ~0.3 s | ~0.9 s · +13 s the first time after ~10 min unused |
-| Needs | the model (1 GB) and ~1 GB of memory | internet, a server URL and API key |
+| Needs | the model (141 MB) and ~0.5 GB of memory | internet, a server URL and API key |
 | Audio leaves the computer | no | yes, over HTTPS to your account |
 
 Setting up a server takes one command: [deploy/lambda/README.md](deploy/lambda/README.md).
@@ -219,13 +219,17 @@ cargo test
 
 ## Thanks
 
-Speech recognition by [OpenThai2.0-ASR-Streaming](https://huggingface.co/iapp/OpenThai2.0-ASR-Streaming-ONNX)
-from iApp Technology, released free in the OpenThai project.
+Speech recognition by [OpenThai2.1 ASR Edge](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205)
+from iApp Technology, part of the OpenThai project.
 
 ## Licence
 
 - **PoodPim** (this code, the logo and the demo): [MIT](LICENSE).
 - **Libraries built into the app:** listed with their licences in
   [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which ships with the app.
-- **The speech model** isn't in this repository: the app downloads it from Hugging Face, under
-  its own licence, OpenMDW-1.1.
+- **The speech model**, [OpenThai2.1 ASR Edge](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205)
+  by iApp Technology, isn't in this repository or in the app: the app downloads it from Hugging
+  Face, with its `LICENSE` and `NOTICE`, into the model folder. It is under the OpenThai
+  Community License 1.0. It is free for personal use, research and testing, and for commercial
+  use by organisations earning USD 10 million a year or less. A larger organisation needs an
+  Enterprise License from iApp before commercial use (sale@iapp.co.th).
