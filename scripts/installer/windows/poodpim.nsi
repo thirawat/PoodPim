@@ -45,8 +45,10 @@ Var FinishText
 !define MUI_WELCOMEPAGE_TITLE "$(WelcomeTitle)"
 !define MUI_WELCOMEPAGE_TEXT "$(WelcomeText)"
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_LICENSEPAGE_TEXT_BOTTOM "$(LicenseBottom)"
 !insertmacro MUI_PAGE_LICENSE "$(PoodPimLicense)"
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_TITLE "$(FinishTitle)"
 !define MUI_FINISHPAGE_TEXT "$FinishText"
 !define MUI_FINISHPAGE_TEXT_LARGE
 !define MUI_FINISHPAGE_RUN
@@ -65,6 +67,9 @@ Var FinishText
 
 LangString WelcomeTitle ${LANG_THAI} "ยินดีต้อนรับสู่ PoodPim (พูดพิมพ์)"
 LangString WelcomeText ${LANG_THAI} "โปรแกรมพิมพ์ด้วยเสียงภาษาไทย ใช้ได้ทุกแอป$\r$\n$\r$\nกดปุ่ม Alt ขวาค้างไว้ พูด แล้วปล่อย ข้อความจะพิมพ์ลงตรงที่เคอร์เซอร์อยู่$\r$\n$\r$\nตัวติดตั้งจะติดตั้ง PoodPim และเปิดให้เมื่อเสร็จ ถ้า PoodPim เปิดอยู่ จะปิดให้ก่อน$\r$\n$\r$\nเวอร์ชัน ${VERSION}"
+; NSIS's own Thai texts name a button ("ฉันยอมรับ") that it labels "ตกลง", hence these two.
+LangString LicenseBottom ${LANG_THAI} "ถ้ายอมรับข้อตกลง กด ตกลง เพื่อติดตั้งต่อ"
+LangString FinishTitle ${LANG_THAI} "ติดตั้งเสร็จสิ้น"
 LangString FinishDone ${LANG_THAI} "ติดตั้ง PoodPim เสร็จแล้ว ดูไอคอนไมโครโฟนข้างนาฬิกา (ถ้าไม่เห็น กดลูกศร ^) แล้วกด Alt ขวาค้างไว้เพื่อพูด$\r$\n$\r$\nปิดการเปิดเองตอนเข้าเครื่องได้ที่ Settings… ของ PoodPim"
 LangString FinishNoVc ${LANG_THAI} "ติดตั้ง PoodPim แล้ว แต่เครื่องนี้ยังไม่มี Microsoft Visual C++ Runtime ที่ PoodPim ต้องใช้ (ติดตั้งไม่สำเร็จ หรือไม่ได้กด Yes ตอน Windows ถามสิทธิ์)$\r$\n$\r$\nให้ติดตั้งจากลิงก์ด้านล่าง แล้วเปิด PoodPim จาก Start menu"
 LangString RunText ${LANG_THAI} "เปิด PoodPim"
@@ -75,6 +80,8 @@ LangString InstallingVc ${LANG_THAI} "กำลังติดตั้ง Micro
 
 LangString WelcomeTitle ${LANG_ENGLISH} "Welcome to PoodPim (พูดพิมพ์)"
 LangString WelcomeText ${LANG_ENGLISH} "Thai dictation that works in any app.$\r$\n$\r$\nHold Right Alt, speak, and let go: the text is typed where your cursor is.$\r$\n$\r$\nThis installer installs PoodPim and opens it when it is done. If PoodPim is running, it is closed first.$\r$\n$\r$\nVersion ${VERSION}"
+LangString LicenseBottom ${LANG_ENGLISH} "If you accept the terms, click I Agree to continue."
+LangString FinishTitle ${LANG_ENGLISH} "Setup complete"
 LangString FinishDone ${LANG_ENGLISH} "PoodPim is installed. Look for the microphone icon next to the clock (if you can't see it, click the ^ arrow), then hold Right Alt to talk.$\r$\n$\r$\nTo stop PoodPim from starting when you sign in, use PoodPim's Settings…"
 LangString FinishNoVc ${LANG_ENGLISH} "PoodPim is installed, but this PC doesn't have the Microsoft Visual C++ Runtime that PoodPim needs yet (its installer failed, or Windows' permission prompt was declined).$\r$\n$\r$\nInstall it from the link below, then open PoodPim from the Start menu."
 LangString RunText ${LANG_ENGLISH} "Open PoodPim"
