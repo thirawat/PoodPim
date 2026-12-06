@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget};
-use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::asr::OpenThaiAsr;
@@ -42,6 +42,15 @@ const MAX_RECORDING: Duration = Duration::from_secs(10 * 60);
 const POLL: Duration = Duration::from_millis(100);
 /// How many transcripts the Recent menu keeps (in memory only, gone when the app quits).
 const RECENT: usize = 10;
+
+/// A transcript in menu › Recent, with where it was unsure (never written anywhere).
+struct RecentText {
+    /// Tells it apart from the others: menu items keep this, not a place in the list, which
+    /// shifts when a transcript is added before the menu is rebuilt.
+    serial: u64,
+    text: String,
+    flags: Vec<crate::glow::Flag>,
+}
 /// Recording goes on this long after the talk key is let go: people let go while saying the
 /// last syllable (fast speakers especially), and the sound card still holds a bit of audio.
 const TAIL: Duration = Duration::from_millis(200);
@@ -67,6 +76,8 @@ const ASSUME_WARM: Duration = Duration::from_secs(180);
 /// First update check after launch, then one a day.
 const UPDATE_FIRST_CHECK: Duration = Duration::from_secs(20);
 const UPDATE_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+/// The model's licence in one line (spec §3), shown before it is downloaded.
+const MODEL_LICENCE: &str = "โมเดลใช้ OpenThai Community License 1.0: ใช้ฟรี ยกเว้นองค์กรรายได้เกิน 10 ล้านดอลลาร์ต่อปีที่ใช้เชิงพาณิชย์ ต้องขอ Enterprise License จาก iApp";
 
 enum UserEvent {
     /// A key event and when it happened (stamped on the keyboard thread: the event loop may be
@@ -74,6 +85,9 @@ enum UserEvent {
     Hotkey(HotkeyEvent, Instant),
     Menu(MenuEvent),
     ModelLoaded(u64, Result<Arc<Mutex<OpenThaiAsr>>, String>),
+    /// The model failed to load and these of its files were damaged, so they were deleted:
+    /// it is to be downloaded again (sent instead of ModelLoaded).
+    ModelDamaged(u64, Vec<&'static str>),
     /// A message from the Settings window's page (JSON, see assets/settings.html).
     Settings(String),
     /// The model freed when idle was loaded again for a recording (see `asleep`).
@@ -85,11 +99,12 @@ enum UserEvent {
     Delivered(u64, Phase),
     /// One segment's text, as soon as it is transcribed (the recording may still go on).
     Part(u64, String),
+    /// The other readings of a part, just before its Part event (local engine only):
+    /// (generation, the part's text as Part will give it, alternatives).
+    Readings(u64, String, Vec<String>),
     /// What the unfinished part (the n-th of the recording, from 0) sounds like so far;
     /// true if only its end was transcribed (PREVIEW_WINDOW).
     Preview(u64, usize, String, bool),
-    /// The int8 decoder was added to a model downloaded before it existed.
-    DecoderInt8(Result<(), String>),
     Warmed(Result<u64, String>),
     ServerSettings(Option<(String, String)>),
     ApiKey(Option<String>),
@@ -107,10 +122,8 @@ enum UserEvent {
     UninstallAnswer(Option<bool>),
     /// From "Add correction…": (heard, wanted), or None if cancelled.
     CorrectionAnswer(Option<(String, String)>),
-    /// Answer to "replace the old model with the smaller one?".
-    ModelUpgradeAnswer(bool),
-    ModelUpgradeProgress(u64, u64),
-    ModelUpgradeDone(Result<(), String>),
+    /// "Remember this fix?" after a Recent pick: Some((heard, wanted)) if yes.
+    RememberFix(Option<(String, String)>),
     /// The Serverless-backend notice before "Transcribe a file…" was answered: true = go on.
     FileGoAhead(bool),
     /// From "Transcribe a file…": the file picked, or None if cancelled.
@@ -189,11 +202,15 @@ struct App {
     handsfree: bool,
     last_text: String,
     /// The last RECENT transcripts, newest first (menu › Recent). Never written anywhere.
-    recent: std::collections::VecDeque<String>,
+    recent: std::collections::VecDeque<RecentText>,
     /// The Recent menu must be rebuilt (a transcript was added).
     recent_dirty: bool,
-    /// Recent menu entries: (Paste id, Fix a word id), in the order of `recent`.
-    recent_ids: Vec<(MenuId, MenuId)>,
+    /// The serial of the next transcript kept in `recent`.
+    recent_serial: u64,
+    /// Recent menu entries: (Paste id, Fix a word id, the transcript's serial).
+    recent_ids: Vec<(MenuId, MenuId, u64)>,
+    /// Recent menu items that pick another reading: (item, transcript serial, flag index, option index).
+    recent_fixes: Vec<(MenuId, u64, usize, usize)>,
     recent_entries: Vec<Submenu>,
     /// The Settings window, while open.
     settings: Option<crate::settings::SettingsWindow>,
@@ -217,6 +234,14 @@ struct App {
     /// transcribed so far (after corrections), the parts typed, and the typer with the window
     /// it types into. A part is typed only if every part before it was.
     heard: Vec<String>,
+    /// Flags of each part in `heard` (same order; empty if none or no readings).
+    heard_flags: Vec<Vec<crate::glow::Flag>>,
+    /// The readings that came just before the next Part (see UserEvent::Readings).
+    pending_readings: Option<(u64, String, Vec<String>)>,
+    /// What the pill shows as unsure for the last transcript, kept to show again when a
+    /// Delivered event changes the pill's phase. Cleared when the menu pastes or copies
+    /// something else (Recent, Paste last, a Recent fix): their Delivered must not glow.
+    glow_pill: Vec<crate::glow::Snippet>,
     typed: Vec<String>,
     /// `live_preview`: the unfinished part as heard so far (which part, from 0; text; only its
     /// end), when the last preview was started, and whether one is running.
@@ -284,12 +309,6 @@ struct App {
     /// Replacements applied before pasting (corrections::user_file), reloaded when it changes.
     corrections: Corrections,
     corrections_modified: Option<std::time::SystemTime>,
-    /// The smaller model is being downloaded / is ready to replace the loaded one.
-    model_upgrading: bool,
-    model_swap_pending: bool,
-    remove_fp32_after_load: bool,
-    /// Fetching the int8 decoder was started this session (tried again at the next launch).
-    decoder_int8_started: bool,
     /// Bumped per file job, so the events of an older one are ignored.
     file_gen: u64,
     /// The file job's Cancel switch, while one runs.
@@ -309,9 +328,12 @@ enum Instance {
     Broken(String),
 }
 
+/// The single-instance lock's name in the settings folder.
+pub const LOCK_FILE: &str = "app.lock";
+
 /// Locks a file in the settings folder, so a second copy of the app can tell.
 fn single_instance() -> Instance {
-    let path = model::app_dir(dirs::config_dir()).join("app.lock");
+    let path = model::app_dir(dirs::config_dir()).join(LOCK_FILE);
     let file = match std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&path) {
         Ok(f) => f,
         Err(e) => return Instance::Broken(format!("PoodPim เปิดไฟล์ {} ไม่ได้ ({e})", path.display())),
@@ -421,7 +443,9 @@ pub fn run() -> Result<()> {
         last_text: String::new(),
         recent: Default::default(),
         recent_dirty: false,
+        recent_serial: 0,
         recent_ids: Vec::new(),
+        recent_fixes: Vec::new(),
         recent_entries: Vec::new(),
         settings: None,
         want_settings: false,
@@ -435,6 +459,9 @@ pub fn run() -> Result<()> {
         pipeline: None,
         rec_gen: 0,
         heard: Vec::new(),
+        heard_flags: Vec::new(),
+        pending_readings: None,
+        glow_pill: Vec::new(),
         typed: Vec::new(),
         preview: (0, String::new(), false),
         preview_at: Instant::now(),
@@ -472,10 +499,6 @@ pub fn run() -> Result<()> {
         vocabulary_modified: None,
         corrections: Corrections::default(),
         corrections_modified: None,
-        model_upgrading: false,
-        model_swap_pending: false,
-        remove_fp32_after_load: false,
-        decoder_int8_started: false,
         file_gen: 0,
         file_cancel: None,
         file_name: String::new(),
@@ -519,12 +542,12 @@ pub fn run() -> Result<()> {
                 // First launch in Local mode: ask about the model now, not on the first key press.
                 if app.state == State::NeedsModel {
                     app.offer_download();
-                } else if app.state == State::Idle || app.state == State::Loading {
-                    if app.state == State::Idle {
-                        app.announce_ready();
-                    }
-                    app.offer_model_upgrade();
+                } else if app.state == State::Idle {
+                    app.announce_ready();
                 }
+                // OpenThai2.0's files that couldn't be deleted last time (Windows: still open),
+                // or, with the team server, all of them: no 2.1 load is coming to do it.
+                app.remove_old_model(true);
                 if update::supported() {
                     let p = proxy.clone();
                     std::thread::spawn(move || {
@@ -550,14 +573,21 @@ pub fn run() -> Result<()> {
                         return;
                     } else if id == ui.settings.id() {
                         app.want_settings = true;
-                    } else if let Some(k) = app.recent_ids.iter().position(|(p, f)| p == id || f == id) {
-                        let text = app.recent[k].clone();
-                        if app.recent_ids[k].0 == *id {
-                            if let phase @ Phase::Copied { .. } = app.paste(text) {
-                                app.overlay.set(phase);
+                    } else if let Some(&(_, serial, fi, oi)) = app.recent_fixes.iter().find(|(m, ..)| m == id) {
+                        app.pick_fix(serial, fi, oi);
+                    } else if let Some((paste, serial)) =
+                        app.recent_ids.iter().find(|(p, f, _)| p == id || f == id).map(|(p, _, s)| (p == id, *s))
+                    {
+                        // Nothing if it dropped out of Recent before the menu was rebuilt.
+                        if let Some(text) = app.recent.iter().find(|r| r.serial == serial).map(|r| r.text.clone()) {
+                            if paste {
+                                app.glow_pill.clear(); // the glow follows only a dictation's own delivery
+                                if let phase @ Phase::Copied { .. } = app.paste(text) {
+                                    app.overlay.set(phase);
+                                }
+                            } else {
+                                app.ask_correction(&text);
                             }
-                        } else {
-                            app.ask_correction(&text);
                         }
                     } else if id == ui.add_correction.id() {
                         let last = app.last_text.clone();
@@ -565,6 +595,7 @@ pub fn run() -> Result<()> {
                     } else if id == ui.transcribe_file.id() {
                         app.transcribe_file_clicked();
                     } else if id == ui.paste_last.id() {
+                        app.glow_pill.clear(); // the glow follows only a dictation's own delivery
                         if let phase @ Phase::Copied { .. } = app.paste(app.last_text.clone()) {
                             app.overlay.set(phase);
                         }
@@ -621,7 +652,7 @@ fn build_ui() -> Ui {
     let add_correction = MenuItem::new("Add correction…", true, None);
     let transcribe_file = MenuItem::new("Transcribe a file…", false, None);
     let settings = MenuItem::new("Settings…", true, None);
-    let download = MenuItem::new("Download model (1 GB)", true, None);
+    let download = MenuItem::new(format!("Download model ({})", model::SIZE_TEXT), true, None);
     let hint = MenuItem::new(format!("Hold {TALK_KEY_LABEL} to talk · tap = hands-free · Esc = cancel"), false, None);
     let quit = MenuItem::new("Quit PoodPim", true, None);
     let menu = Menu::new();
@@ -683,7 +714,7 @@ impl App {
 
     fn ready_text(&self) -> String {
         match self.cfg.backend {
-            Backend::Local => "Ready · Local (OpenThai 2.0 ASR)".into(),
+            Backend::Local => format!("Ready · Local ({})", model::NAME),
             Backend::Lambda => "Ready · Serverless (AWS Lambda)".into(),
         }
     }
@@ -693,7 +724,7 @@ impl App {
         match self.cfg.backend {
             Backend::Local => self.start_loading(),
             Backend::Lambda => {
-                self.asr = None; // free the ~3 GB local model
+                self.asr = None; // free the local model
                 self.asleep = false;
                 self.waking = None;
                 if self.cfg.server().url.is_empty() {
@@ -751,20 +782,32 @@ impl App {
         });
     }
 
-    /// Local backend without a model: offer to download it.
+    /// Local backend without a model: offer to download it. Someone coming from a version with
+    /// OpenThai2.0 is told why a model is wanted again, and that the old one will be deleted:
+    /// only when remove_old_model will delete it (not with POODPIM_MODEL_DIR, not a linked
+    /// folder: has_old_model is false then).
     fn offer_download(&mut self) {
         if self.dialog_open {
             return;
         }
         self.dialog_open = true;
+        let size = model::SIZE_TEXT;
+        let upgrading = std::env::var_os("POODPIM_MODEL_DIR").is_none() && model::has_old_model(&model::app_dir(dirs::data_dir()));
+        let first = if upgrading {
+            format!(
+                "PoodPim เปลี่ยนมาใช้โมเดลถอดเสียงรุ่นใหม่ OpenThai2.1 ASR Edge ซึ่งเล็กและเร็วกว่ารุ่นเดิม\n\n\
+                 ต้องดาวน์โหลดก่อน ขนาด {size} (ครั้งเดียว) พอรุ่นใหม่ใช้งานได้ แอปจะลบรุ่นเดิมให้ (คืนพื้นที่ราว 1 GB)"
+            )
+        } else {
+            format!("ยังไม่มีโมเดลถอดเสียงในเครื่องนี้\n\nโหมด Local ต้องดาวน์โหลดโมเดลก่อน ขนาด {size} (ครั้งเดียว)")
+        };
+        let text = format!(
+            "{first}\n\nระหว่างดาวน์โหลดดูความคืบหน้าได้ในเมนู 🎙\n\n{MODEL_LICENCE}\n\n\
+             หรือเลือก \"เซิร์ฟเวอร์ของทีม\" ในเมนู 🎙 › Settings… เพื่อถอดเสียงบนเซิร์ฟเวอร์แทน\n\nดาวน์โหลดเลยไหม?"
+        );
         let p = self.proxy.clone();
         std::thread::spawn(move || {
-            let yes = platform::confirm(
-                "ยังไม่มีโมเดลถอดเสียงในเครื่องนี้\n\nโหมด Local ต้องดาวน์โหลดโมเดลก่อน ขนาด 1 GB (ครั้งเดียว) \
-                 ระหว่างดาวน์โหลดดูความคืบหน้าได้ในเมนู 🎙\n\nหรือเลือก \"เซิร์ฟเวอร์ของทีม\" ในเมนู 🎙 › Settings… เพื่อถอดเสียงบนเซิร์ฟเวอร์แทน\n\nดาวน์โหลดเลยไหม?",
-                "ดาวน์โหลด",
-                "ไว้ทีหลัง",
-            );
+            let yes = platform::confirm(&text, "ดาวน์โหลด", "ไว้ทีหลัง");
             let _ = p.send_event(UserEvent::DownloadAnswer(yes));
         });
     }
@@ -819,6 +862,20 @@ impl App {
             let t = Instant::now();
             let r = OpenThaiAsr::load(&dir).map(|a| Arc::new(Mutex::new(a))).map_err(|e| format!("{e:#}"));
             eprintln!("model loaded in {:.1} s (with warm-up)", t.elapsed().as_secs_f32());
+            // A file damaged on disk fails every load: check them, once per (user-started) load
+            // that fails, here off the event loop. The damaged ones are deleted, and the app
+            // then needs the model again, offered as on first use: never downloaded by itself.
+            if let Err(e) = &r {
+                match model::remove_damaged(&dir) {
+                    Ok(gone) if !gone.is_empty() => {
+                        eprintln!("loading the model: {e}");
+                        let _ = p.send_event(UserEvent::ModelDamaged(generation, gone));
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!("checking the model files: {e:#}"),
+                }
+            }
             let _ = p.send_event(UserEvent::ModelLoaded(generation, r));
         });
     }
@@ -860,19 +917,20 @@ impl App {
                         if let Some(f) = std::env::var_os("POODPIM_TRANSCRIBE_FILE").filter(|_| self.file_gen == 0) {
                             self.start_file_job(f.into());
                         }
-                        // The int8 model loaded fine: the 2.4 GB full-precision one, left from before
-                        // 1.0.2 or from a switch that didn't finish, can go (remove_fp32 only acts
-                        // when the int8 model is there).
-                        let dir = model::model_dir();
-                        self.remove_fp32_after_load = false;
-                        if dir.join("encoder.onnx.data").exists() && !model::is_fp32_only(&dir) {
-                            model::remove_fp32(&dir);
-                            eprintln!("using the int8 model; removed the fp32 one");
-                        }
-                        self.fetch_decoder_int8();
+                        // 2.1 works on this computer: OpenThai2.0's files can go (spec §3).
+                        self.remove_old_model(false);
                     }
                     Err(e) => self.fail(&e),
                 }
+            }
+            UserEvent::ModelDamaged(generation, gone) => {
+                if generation != self.load_gen || self.cfg.backend != Backend::Local {
+                    return;
+                }
+                eprintln!("damaged model files deleted: {}", gone.join(", "));
+                self.state = State::NeedsModel;
+                self.status_text = "Model damaged: download it again".into();
+                self.offer_download();
             }
             UserEvent::ModelWoke(generation, r) => {
                 if generation != self.load_gen || self.cfg.backend != Backend::Local || !self.asleep {
@@ -897,7 +955,7 @@ impl App {
                 self.start_backend();
             }
             UserEvent::Download(done, total) => {
-                self.status_text = format!("Downloading model… {:.1} / {:.1} GB", done as f64 / 1e9, total as f64 / 1e9);
+                self.status_text = format!("Downloading model… {}", model::progress_text(done, total));
             }
             UserEvent::DownloadDone(Ok(())) => self.start_backend(),
             UserEvent::Warmed(r) => {
@@ -986,12 +1044,21 @@ impl App {
                     let secure = self.secure_seen || platform::secure_input();
                     let shown = if secure { "(Secure Input: text not logged)" } else { said(&text) };
                     eprintln!("{:.1}s in {} segment(s), {} typed live: {}", out.audio_s, out.segments, typed.len(), shown);
+                    let flags = if secure {
+                        Vec::new()
+                    } else {
+                        let parts: Vec<(String, Vec<crate::glow::Flag>)> =
+                            self.heard.iter().cloned().zip(self.heard_flags.iter().cloned()).collect();
+                        crate::glow::place(&text, &parts)
+                    };
+                    self.glow_pill = crate::glow::snippets(&text, &flags, 2);
                     if secure {
                         // Likely a password: pasted, but not kept for the menu (nor shown while heard).
                         eprintln!("Secure Input is on: not kept in Recent");
                     } else {
                         self.last_text = text.clone();
-                        self.recent.push_front(text.clone());
+                        self.recent.push_front(RecentText { serial: self.recent_serial, text: text.clone(), flags });
+                        self.recent_serial += 1;
                         self.recent.truncate(RECENT);
                         self.recent_dirty = true;
                     }
@@ -1017,6 +1084,7 @@ impl App {
                     };
                     if phase != Phase::Working {
                         self.overlay.set(if phase == Phase::Done && self.mic_lost { Phase::MicLost } else { phase });
+                        self.overlay.set_glow(self.glow_pill.clone()); // only over Done or Copied
                     }
                 } else if !out.errors.is_empty() {
                     self.overlay.set(Phase::Failed);
@@ -1096,10 +1164,10 @@ impl App {
                     std::thread::sleep(Duration::from_millis(500)); // WebView2 lets go of its files
                 }
                 match update::uninstall(delete_model) {
-                    Ok(()) => {
+                    Ok(_note) => {
                         // macOS: uninstall.sh finishes once this app has quit. Windows: done.
                         #[cfg(windows)]
-                        platform::alert("ลบ PoodPim ออกจากเครื่องแล้ว");
+                        platform::alert(&update::done_text(_note.as_deref()));
                         self.quit = true;
                     }
                     Err(e) => {
@@ -1123,45 +1191,26 @@ impl App {
                     Err(e) => show_alert(format!("บันทึกไม่ได้: {e}")),
                 }
             }
-            UserEvent::ModelUpgradeAnswer(yes) => {
+            UserEvent::RememberFix(answer) => {
                 self.dialog_open = false;
-                if !yes {
-                    self.cfg.model_upgrade_declined = true;
-                    self.cfg.save();
-                    return;
-                }
-                self.model_upgrading = true;
-                let p = self.proxy.clone();
-                std::thread::spawn(move || {
-                    let last = std::cell::Cell::new(Instant::now());
-                    let r = model::download(&model::model_dir(), &|done, total| {
-                        if last.get().elapsed() > Duration::from_millis(500) {
-                            last.set(Instant::now());
-                            let _ = p.send_event(UserEvent::ModelUpgradeProgress(done, total));
-                        }
-                    });
-                    let _ = p.send_event(UserEvent::ModelUpgradeDone(r.map_err(|e| format!("{e:#}"))));
+                let Some((heard, wanted)) = answer else { return };
+                let saved = corrections::add_to_user_file(&heard, &wanted).and_then(|()| {
+                    if wanted.chars().any(|c| c.is_ascii_alphabetic()) { hotwords::add_to_user_file(&wanted).map(|_| ()) } else { Ok(()) }
                 });
-            }
-            UserEvent::ModelUpgradeProgress(done, total) => {
-                if !self.busy() {
-                    self.status_text =
-                        format!("Downloading the smaller model… {:.1} / {:.1} GB", done as f64 / 1e9, total as f64 / 1e9);
-                }
-            }
-            UserEvent::ModelUpgradeDone(r) => {
-                self.model_upgrading = false;
-                match r {
-                    Ok(()) => self.model_swap_pending = true, // when the user isn't recording
-                    Err(e) => {
-                        eprintln!("model upgrade: {e}");
-                        if !self.busy() {
-                            self.status_text = self.ready_text();
-                        }
+                match saved {
+                    Ok(()) => {
+                        self.reload_vocabulary();
+                        eprintln!("remembered a fix");
                     }
+                    Err(e) => show_alert(format!("บันทึกไม่ได้: {e}")),
                 }
             }
             UserEvent::Part(generation, text) => self.type_part(generation, text),
+            UserEvent::Readings(generation, text, alternatives) => {
+                if generation == self.rec_gen {
+                    self.pending_readings = Some((generation, text, alternatives));
+                }
+            }
             UserEvent::Preview(generation, part, text, clipped) => {
                 if generation == self.rec_gen && self.state == State::Recording {
                     self.preview = (part, corrections::finish(&text, &self.corrections, self.cfg.numbers_as_digits), clipped);
@@ -1173,15 +1222,9 @@ impl App {
                 // pasted while recording or transcribing has this one).
                 if generation == self.rec_gen && !matches!(self.state, State::Recording | State::Transcribing) {
                     self.overlay.set(phase);
+                    self.overlay.set_glow(self.glow_pill.clone());
                 }
             }
-            UserEvent::DecoderInt8(r) => match r {
-                Ok(()) => {
-                    eprintln!("downloaded the int8 decoder: switching to it");
-                    self.model_swap_pending = true; // when the user isn't recording
-                }
-                Err(e) => eprintln!("int8 decoder: {e} (keeping the fp32 one)"),
-            },
             UserEvent::FileGoAhead(go) => {
                 // A recording may have started while the notice was up: then no picker.
                 if go && self.state == State::Idle {
@@ -1232,43 +1275,59 @@ impl App {
         }
     }
 
-    /// Models downloaded before the int8 decoder existed get it in the background (27 MB);
-    /// the model is loaded again with it once the user isn't recording.
-    fn fetch_decoder_int8(&mut self) {
-        let dir = model::model_dir();
-        if self.decoder_int8_started || dir.join(model::DECODER_INT8).is_file() || model::is_fp32_only(&dir) {
+    /// Deletes OpenThai2.0's files (model::remove_old_model): after 2.1 has loaded, or at
+    /// start (`at_start`, once per run, from Init) if an earlier try left some, or if the
+    /// backend isn't Local (no 2.1 load will come) and they are there. Not with
+    /// POODPIM_MODEL_DIR (a test or eval setup): then the data folder's 2.0 copy isn't this
+    /// run's to delete. File deletes only, on the event loop: no thread, no event.
+    fn remove_old_model(&self, at_start: bool) {
+        if std::env::var_os("POODPIM_MODEL_DIR").is_some() {
             return;
         }
-        self.decoder_int8_started = true;
-        let p = self.proxy.clone();
-        std::thread::spawn(move || {
-            let r = model::download_decoder_int8(&dir).map_err(|e| format!("{e:#}"));
-            let _ = p.send_event(UserEvent::DecoderInt8(r));
-        });
+        let data = model::app_dir(dirs::data_dir());
+        let unused = self.cfg.backend != Backend::Local && model::has_old_model(&data);
+        if at_start && !unused && !data.join(model::OLD_MARKER).exists() {
+            return;
+        }
+        if model::remove_old_model(&data, &model::model_dir()) == model::OldModel::Retry {
+            eprintln!("some of OpenThai2.0's files are in use: trying again at the next start");
+        }
     }
 
-    /// Versions before 1.0.2 downloaded the full-precision model (2.6 GB of RAM). Offers once
-    /// to replace it with the int8 one (1 GB of RAM, as accurate on tools/asr-eval).
-    fn offer_model_upgrade(&mut self) {
-        if self.cfg.backend != Backend::Local
-            || self.cfg.model_upgrade_declined
-            || self.model_upgrading
-            || self.dialog_open
-            || !model::is_fp32_only(&model::model_dir())
-        {
+    /// A Recent pick: copy the transcript with the option in place, then, if it is safe to
+    /// save and no dictation is under way, ask whether to remember it (a correction, and the
+    /// term in My vocabulary if it has Latin letters).
+    fn pick_fix(&mut self, serial: u64, fi: usize, oi: usize) {
+        let Some(r) = self.recent.iter().find(|r| r.serial == serial) else { return };
+        let Some(f) = r.flags.get(fi) else { return };
+        let Some(option) = f.options.get(oi).cloned() else { return };
+        let heard = r.text[f.range.clone()].to_string();
+        let fixed = crate::glow::apply(&r.text, f, &option);
+        self.glow_pill.clear(); // a later Delivered of the last dictation must not glow over this
+        let copied = inserter::copy_text(&fixed);
+        if let Err(e) = &copied {
+            eprintln!("copy error: {e:#}");
+        }
+        // While recording or transcribing, the pill shows Listening / Working: left as it is,
+        // and no dialog over the dictation: only copied. The live typer may still put the
+        // clipboard it saved before its first part back over this copy when it ends.
+        if matches!(self.state, State::Recording | State::Transcribing) {
+            return;
+        }
+        if copied.is_err() {
+            self.overlay.set(Phase::Failed);
+            return;
+        }
+        self.overlay.set(Phase::FixCopied);
+        // Too short or ambiguous to save (it would change text everywhere): only copied.
+        if self.dialog_open || !corrections::safe_to_remember(&heard, &option) {
             return;
         }
         self.dialog_open = true;
         let p = self.proxy.clone();
         std::thread::spawn(move || {
-            let yes = platform::confirm(
-                "PoodPim มีโมเดลถอดเสียงรุ่นใหม่ที่ใช้หน่วยความจำน้อยลงราว 60% (1 GB แทน 2.6 GB) \
-                 ถอดเร็วขึ้น และแม่นเท่าเดิม\n\nดาวน์โหลด 1 GB (ระหว่างนี้ใช้งานได้ตามปกติ) \
-                 แล้วลบรุ่นเดิมเพื่อคืนพื้นที่ 2.4 GB?",
-                "ดาวน์โหลด",
-                "ไว้ทีหลัง",
-            );
-            let _ = p.send_event(UserEvent::ModelUpgradeAnswer(yes));
+            let yes = platform::confirm(&format!("จำไว้ใช้ครั้งต่อไปไหม\n\"{heard}\" → \"{option}\""), "จำไว้", "ไม่ต้อง");
+            let _ = p.send_event(UserEvent::RememberFix(yes.then_some((heard, option))));
         });
     }
 
@@ -1347,18 +1406,6 @@ impl App {
             }
             return;
         }
-        if self.model_swap_pending && self.cfg.backend == Backend::Local {
-            // Load the model again with the new files (int8 encoder or decoder) in place.
-            self.model_swap_pending = false;
-            if self.asleep {
-                return; // freed when idle: the next recording loads the new files anyway
-            }
-            self.remove_fp32_after_load = true;
-            self.asr = None;
-            self.load_gen += 1;
-            self.start_loading();
-            return;
-        }
         let Some(tag) = self.pending_update.take() else { return };
         self.dialog_open = true;
         let p = self.proxy.clone();
@@ -1381,7 +1428,8 @@ impl App {
             return;
         }
         self.dialog_open = true;
-        let has_model = model::is_ready(&model::model_dir());
+        let has_model = model::is_ready(&model::model_dir()); // OpenThai2.0 goes either way
+        let question = format!("ลบโมเดลถอดเสียง ({}) ด้วยไหม?\n\nถ้าเก็บไว้ ติดตั้งใหม่ภายหลังจะไม่ต้องดาวน์โหลดซ้ำ", model::SIZE_TEXT);
         let p = self.proxy.clone();
         std::thread::spawn(move || {
             let answer = platform::confirm(
@@ -1392,7 +1440,7 @@ impl App {
             .then(|| {
                 has_model
                     && platform::confirm(
-                        "ลบโมเดลถอดเสียง (2.4 GB) ด้วยไหม?\n\nถ้าเก็บไว้ ติดตั้งใหม่ภายหลังจะไม่ต้องดาวน์โหลดซ้ำ",
+                        &question,
                         "ลบโมเดลด้วย",
                         "เก็บโมเดลไว้",
                     )
@@ -1606,7 +1654,7 @@ impl App {
         std::thread::spawn(move || {
             let go = platform::confirm(
                 "การถอดเสียงจากไฟล์ทำในเครื่องนี้ (ไฟล์ยาวส่งไปเซิร์ฟเวอร์ไม่ได้) PoodPim จะโหลดโมเดลถอดเสียงในเครื่อง \
-                 ซึ่งใช้หน่วยความจำเพิ่มราว 1 GB ระหว่างถอด แล้วคืนเมื่อเสร็จ\n\nเลือกไฟล์เลยไหม?",
+                 ซึ่งใช้หน่วยความจำเพิ่มราว 0.4 GB ระหว่างถอด แล้วคืนเมื่อเสร็จ\n\nเลือกไฟล์เลยไหม?",
                 "เลือกไฟล์",
                 "ยกเลิก",
             );
@@ -1627,7 +1675,7 @@ impl App {
     /// costs per request): with the serverless backend that needs the model downloaded too.
     fn file_model_check(&self) -> Result<(), String> {
         if self.cfg.backend == Backend::Lambda && !model::is_ready(&model::model_dir()) {
-            return Err("การถอดเสียงจากไฟล์ทำในเครื่องนี้เท่านั้น จึงต้องมีโมเดลถอดเสียงในเครื่องก่อน (1 GB)\n\n\
+            return Err("การถอดเสียงจากไฟล์ทำในเครื่องนี้เท่านั้น จึงต้องมีโมเดลถอดเสียงในเครื่องก่อน (141 MB)\n\n\
                         ดาวน์โหลดได้ที่เมนู 🎙 › Settings… › เลือก \"เครื่องนี้\" (เลือกกลับเป็นเซิร์ฟเวอร์ของทีมได้หลังดาวน์โหลดเสร็จ)"
                 .into());
         }
@@ -1781,6 +1829,7 @@ impl App {
         self.rec_gen += 1;
         self.preview_from = (usize::MAX, 0); // a new recording: its first preview needs no new sound
         self.end_live();
+        self.glow_pill.clear(); // a newer recording's Delivered must not show an older glow
         let (p, generation) = (self.proxy.clone(), self.rec_gen);
         let on_part = move |t: &str| {
             let _ = p.send_event(UserEvent::Part(generation, t.to_string()));
@@ -1794,9 +1843,14 @@ impl App {
                 // Freed when idle: load it while the user speaks; segments wait for it.
                 let waking = self.wake_model();
                 let vocabulary = self.vocabulary.clone();
+                let (rp, generation) = (self.proxy.clone(), self.rec_gen);
                 Pipeline::start(
                     move |a: &[f32]| match waking.wait() {
-                        Ok(asr) => asr.lock().unwrap_or_else(|e| e.into_inner()).transcribe(a, mixed, &vocabulary),
+                        Ok(asr) => {
+                            let r = asr.lock().unwrap_or_else(|e| e.into_inner()).transcribe_readings(a, mixed, &vocabulary)?;
+                            let _ = rp.send_event(UserEvent::Readings(generation, r.text.trim().to_string(), r.alternatives));
+                            Ok(r.text)
+                        }
                         Err(e) => Err(anyhow::anyhow!("loading the model: {e}")),
                     },
                     None,
@@ -1806,7 +1860,16 @@ impl App {
             Backend::Local => {
                 let asr = self.asr.clone().expect("model loaded in Idle state");
                 let vocabulary = self.vocabulary.clone();
-                Pipeline::start(move |a: &[f32]| asr.lock().unwrap_or_else(|e| e.into_inner()).transcribe(a, mixed, &vocabulary), None, on_part)
+                let (rp, generation) = (self.proxy.clone(), self.rec_gen);
+                Pipeline::start(
+                    move |a: &[f32]| {
+                        let r = asr.lock().unwrap_or_else(|e| e.into_inner()).transcribe_readings(a, mixed, &vocabulary)?;
+                        let _ = rp.send_event(UserEvent::Readings(generation, r.text.trim().to_string(), r.alternatives));
+                        Ok(r.text)
+                    },
+                    None,
+                    on_part,
+                )
             }
             Backend::Lambda => {
                 let stale = self.last_server_ok.is_none_or(|t| t.elapsed() > ASSUME_WARM);
@@ -1828,7 +1891,15 @@ impl App {
         if generation != self.rec_gen {
             return; // cancelled recording
         }
+        // Its readings came just before (same text); a retried or empty part has none.
+        let alternatives = match self.pending_readings.take() {
+            Some((g, t, alts)) if g == generation && t == text => alts,
+            _ => Vec::new(),
+        };
         let text = corrections::finish(&text, &self.corrections, self.cfg.numbers_as_digits);
+        let alternatives: Vec<String> =
+            alternatives.iter().map(|a| corrections::finish(a.trim(), &self.corrections, self.cfg.numbers_as_digits)).collect();
+        self.heard_flags.push(crate::glow::flags(&text, &alternatives));
         self.heard.push(text.clone());
         self.show_heard();
         let live = self.cfg.live_typing && !self.cfg.copy_only && self.handsfree && self.state == State::Recording;
@@ -1856,6 +1927,8 @@ impl App {
     /// Forgets this recording's live typing; the typer puts the clipboard back once done.
     fn end_live(&mut self) {
         self.heard.clear();
+        self.heard_flags.clear();
+        self.pending_readings = None;
         self.preview = (0, String::new(), false);
         self.typed.clear();
         if let Some((typer, _)) = self.typer.take() {
@@ -2338,20 +2411,36 @@ impl App {
         }
     }
 
-    /// Fills menu › Recent: one submenu per transcript, with Paste and Fix a word….
+    /// Fills menu › Recent: one submenu per transcript, with up to 6 other readings of its
+    /// unsure words, then Paste and Fix a word….
     fn rebuild_recent(&mut self, menu: &Submenu) {
         for entry in self.recent_entries.drain(..) {
             let _ = menu.remove(&entry);
         }
         self.recent_ids.clear();
-        for text in &self.recent {
+        self.recent_fixes.clear();
+        for r in &self.recent {
+            let text = &r.text;
             let label: String = if text.chars().count() > 40 { text.chars().take(40).chain("…".chars()).collect() } else { text.clone() };
             let entry = Submenu::new(label.replace('&', "&&"), true);
+            let mut items: Vec<MenuItem> = Vec::new();
+            'fixes: for (fi, f) in r.flags.iter().enumerate() {
+                for (oi, o) in f.options.iter().enumerate() {
+                    if items.len() == 6 {
+                        break 'fixes;
+                    }
+                    let item = MenuItem::new(format!("{} → {}", &text[f.range.clone()], o).replace('&', "&&"), true, None);
+                    self.recent_fixes.push((item.id().clone(), r.serial, fi, oi));
+                    items.push(item);
+                }
+            }
             let paste = MenuItem::new("Paste", true, None);
             let fix = MenuItem::new("Fix a word…", true, None);
-            let _ = entry.append_items(&[&paste, &fix]);
+            let mut all: Vec<&dyn IsMenuItem> = items.iter().map(|i| i as &dyn IsMenuItem).collect();
+            all.extend([&paste as &dyn IsMenuItem, &fix]);
+            let _ = entry.append_items(&all);
             let _ = menu.append(&entry);
-            self.recent_ids.push((paste.id().clone(), fix.id().clone()));
+            self.recent_ids.push((paste.id().clone(), fix.id().clone(), r.serial));
             self.recent_entries.push(entry);
         }
         menu.set_enabled(!self.recent.is_empty());

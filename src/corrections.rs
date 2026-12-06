@@ -8,8 +8,11 @@ use std::time::SystemTime;
 /// The corrections new users start with (assets/corrections.txt).
 pub const DEFAULT_LIST: &str = include_str!("../assets/corrections.txt");
 
+/// The corrections file's name in the data folder.
+pub const FILE: &str = "corrections.txt";
+
 pub fn user_file() -> PathBuf {
-    crate::model::app_dir(dirs::config_dir()).join("corrections.txt")
+    crate::model::app_dir(dirs::config_dir()).join(FILE)
 }
 
 /// Reads the user's corrections, creating the file from the default list the first time.
@@ -132,10 +135,10 @@ pub fn space_thai_latin(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 8);
     let mut prev: Option<char> = None;
     for c in text.chars() {
-        if let Some(p) = prev {
-            if (is_thai(p) && latin(c) && c != '%') || (latin(p) && is_thai(c)) {
-                out.push(' ');
-            }
+        if let Some(p) = prev
+            && ((is_thai(p) && latin(c) && c != '%') || (latin(p) && is_thai(c)))
+        {
+            out.push(' ');
         }
         out.push(c);
         prev = Some(c);
@@ -163,6 +166,21 @@ fn tidy_spaces(text: &str) -> String {
         .join("\n")
 }
 
+/// Whether `heard = wanted` can be saved as a correction without harm. Thai text is matched
+/// as a plain substring, so a short Thai `heard` ("ย", "ครับ") would change it everywhere:
+/// it needs 4 letters or more. Latin text is matched as whole words, but a short one ("it")
+/// is too common: it needs 3 letters or more. "," and "=" would break the line's format.
+pub fn safe_to_remember(heard: &str, wanted: &str) -> bool {
+    let (heard, wanted) = (heard.trim(), wanted.trim());
+    if heard.is_empty() || wanted.is_empty() || heard.contains([',', '=', '\n']) || wanted.contains(['=', '\n']) {
+        return false;
+    }
+    if heard.chars().any(|c| c.is_ascii_alphabetic()) {
+        return heard.chars().filter(char::is_ascii_alphabetic).count() >= 3;
+    }
+    crate::glow::units(heard).iter().filter(|&r| !heard[r.clone()].trim().is_empty()).count() >= 4
+}
+
 /// Appends `heard = wanted` to the user's corrections file (menu → Add correction…).
 pub fn add_to_user_file(heard: &str, wanted: &str) -> std::io::Result<()> {
     use std::io::Write;
@@ -179,6 +197,20 @@ pub fn add_to_user_file(heard: &str, wanted: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_specific_picks_are_safe_to_remember() {
+        assert!(!safe_to_remember("ย", "น"), "one Thai letter would change it everywhere");
+        assert!(safe_to_remember("ดีพลอย", "deploy"));
+        assert!(!safe_to_remember("1,500", "1500"), "a comma separates heard forms");
+        assert!(!safe_to_remember("a=b", "c"));
+        assert!(safe_to_remember("Spiderman", "Spider-Man"), "Latin words match whole words only");
+        assert!(!safe_to_remember("นะ", "น่ะ"));
+        assert!(!safe_to_remember(" ", "x"));
+        assert!(!safe_to_remember("ครับ", "คับ"), "three Thai letters are in too many words");
+        assert!(!safe_to_remember("it", "is"), "a short English word is too common");
+        assert!(safe_to_remember("API", "IPA"));
+    }
 
     #[test]
     fn new_lines_and_deleted_words() {

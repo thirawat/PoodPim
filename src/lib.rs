@@ -1,4 +1,4 @@
-//! poodpim: Thai speech-to-text with iapp/OpenThai2.0-ASR-Streaming.
+//! poodpim: Thai speech-to-text with iapp/OpenThai2.1-ASR-Edge.
 //!
 //! The core (features, ASR, audio helpers, model paths) builds everywhere. The
 //! desktop app lives behind the `desktop` feature; the Lambda server behind `lambda`.
@@ -7,11 +7,13 @@ pub mod asr;
 pub mod corrections;
 pub mod audio;
 pub mod features;
+pub mod glow;
 pub mod hotwords;
 pub mod model;
 pub mod numbers;
 pub mod pipeline;
 pub mod segment;
+pub mod tokenizer;
 
 #[cfg(feature = "desktop")]
 pub mod app;

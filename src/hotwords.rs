@@ -12,9 +12,12 @@
 /// The vocabulary new users start with (assets/vocabulary.txt): ~340 tech terms and words Thai developers say in English.
 pub const DEFAULT_LIST: &str = include_str!("../assets/vocabulary.txt");
 
+/// The vocabulary file's name in the data folder.
+pub const FILE: &str = "vocabulary.txt";
+
 /// The user's vocabulary file (created from `DEFAULT_LIST` the first time).
 pub fn user_file() -> std::path::PathBuf {
-    crate::model::app_dir(dirs::config_dir()).join("vocabulary.txt")
+    crate::model::app_dir(dirs::config_dir()).join(FILE)
 }
 
 /// Reads the user's vocabulary, creating the file with the default list if it doesn't exist.
@@ -24,6 +27,30 @@ pub fn read_user_list() -> (String, Option<std::time::SystemTime>) {
     // The default list 1.0.2-rc.3 wrote, before a copy of the default was kept beside the file.
     const RC3_DEFAULT: u64 = 0x295c_e535_d5c9_f14a;
     crate::corrections::read_list_file(&user_file(), DEFAULT_LIST, &[RC3_DEFAULT])
+}
+
+/// `list` with `term` added as a new line, or None if it is empty or already there (ignoring case).
+fn with_term(list: &str, term: &str) -> Option<String> {
+    let term = term.trim();
+    if term.is_empty() || list.lines().any(|l| l.trim().eq_ignore_ascii_case(term)) {
+        return None;
+    }
+    let mut out = list.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(term);
+    out.push('\n');
+    Some(out)
+}
+
+/// Adds `term` to the user's vocabulary file unless it is there. Returns whether it was added.
+pub fn add_to_user_file(term: &str) -> std::io::Result<bool> {
+    let (list, _) = read_user_list(); // creates the file from the default the first time
+    match with_term(&list, term) {
+        Some(new) => std::fs::write(user_file(), new).map(|()| true),
+        None => Ok(false),
+    }
 }
 
 /// The terms of a list, for sending to the server: one per line, comments dropped,
@@ -286,6 +313,14 @@ pub fn thai_acronyms_to_latin(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_term_is_added_once() {
+        assert_eq!(with_term("# my words\nKubernetes\n", "deploy").as_deref(), Some("# my words\nKubernetes\ndeploy\n"));
+        assert_eq!(with_term("Kubernetes", "deploy").as_deref(), Some("Kubernetes\ndeploy\n"));
+        assert_eq!(with_term("Deploy\n", "deploy"), None);
+        assert_eq!(with_term("x\n", "  "), None);
+    }
 
     #[test]
     fn matches_any_split_and_takes_back_failed_matches() {

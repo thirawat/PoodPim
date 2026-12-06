@@ -160,10 +160,10 @@ impl Pipeline {
 
     /// Queues a 16 kHz segment.
     pub fn push(&mut self, segment: Vec<f32>) {
-        if let Some(tx) = &self.tx {
-            if tx.send(segment).is_ok() {
-                self.sent += 1;
-            }
+        if let Some(tx) = &self.tx
+            && tx.send(segment).is_ok()
+        {
+            self.sent += 1;
         }
     }
 

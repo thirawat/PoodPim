@@ -48,6 +48,8 @@ USAGE:
                                           shorter parts, each shown when it would be typed
                                 --short-parts: cut the file into the shorter parts of hands-free
                                           typing (without feeding it in real time)
+                                --thai-only: greedy decoding without the vocabulary (the app
+                                          with Thai + English switched off)
                                 --vocabulary: word list to favour (default: the app's, see
                                           `poodpim config`); --no-vocabulary: plain decoding
                                 --corrections: replacements to apply to the text (the app uses
@@ -55,10 +57,11 @@ USAGE:
                                 --no-digits: leave numbers said in words as words
   poodpim postprocess [--vocabulary FILE | --no-vocabulary] [--corrections FILE] [--no-digits]
                                the app's text clean-up on lines from stdin (to compare models)
-  poodpim download [--check]      download the OpenThai ASR model (~1 GB)
+  poodpim download [--check]      download the OpenThai2.1 ASR Edge model (141 MB)
   poodpim backend local|lambda    choose where speech is transcribed
   poodpim server <url>            set the Lambda Function URL; reads the API key from stdin
   poodpim config                  show settings (API key hidden)
+  poodpim --version               the app's version and its speech model
 
 Model folder: $POODPIM_MODEL_DIR or the per-user data folder (see `poodpim download`).";
 
@@ -71,8 +74,15 @@ fn main() -> Result<()> {
     }
     match args.first().map(String::as_str) {
         None | Some("run") => app::run(),
+        Some("--version" | "-V" | "version") => {
+            out!("{}", model::version_line());
+            Ok(())
+        }
         Some("transcribe") => transcribe(&args[1..]),
         Some("postprocess") => postprocess(&args[1..]),
+        Some("nbest") => nbest(&args[1..]),
+        Some("batch") => batch(),
+        Some("glow") => glow(),
         Some("download") if args.get(1).map(String::as_str) == Some("--check") => {
             for (f, size) in model::remote_sizes()? {
                 out!("{f}\t{:.1} MB", size as f64 / 1e6);
@@ -150,6 +160,102 @@ fn postprocess(args: &[String]) -> Result<()> {
         let text = poodpim::hotwords::thai_acronyms_to_latin(&text);
         let text = vocabulary.canonical_case(&vocabulary.fix_doubled_letters(&text));
         out!("{}", poodpim::corrections::finish(text.trim(), &fixes, !args.iter().any(|a| a == "--no-digits")));
+    }
+    Ok(())
+}
+
+/// For tools/asr-eval: each file decoded whole (no cuts at pauses: clips of up to ~25 s) with
+/// the beam search, one JSON line per file with every final hypothesis, best first:
+/// {"file", "hyps": [{"text", "score", "plain"}]}. Text after the corrections if given.
+/// Not in the help: a measuring tool, not for users.
+fn nbest(args: &[String]) -> Result<()> {
+    let arg = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1));
+    let vocab_text = match arg("--vocabulary") {
+        Some(f) => std::fs::read_to_string(f)?,
+        None => poodpim::hotwords::read_user_list().0,
+    };
+    let vocabulary = poodpim::hotwords::Hotwords::new(&vocab_text);
+    let fixes = match arg("--corrections") {
+        Some(f) => poodpim::corrections::Corrections::new(&std::fs::read_to_string(f)?),
+        None => poodpim::corrections::Corrections::default(),
+    };
+    let mut asr = asr::OpenThaiAsr::load(&model::model_dir())?;
+    let mut skip = false;
+    for a in args {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        if a == "--vocabulary" || a == "--corrections" {
+            skip = true;
+            continue;
+        }
+        let audio = audio::load_audio(std::path::Path::new(a))?.audio;
+        let hyps: Vec<serde_json::Value> = asr
+            .nbest(&audio, &vocabulary)?
+            .into_iter()
+            .map(|(t, score, plain)| serde_json::json!({"text": poodpim::corrections::finish(&t, &fixes, true), "score": score, "plain": plain}))
+            .collect();
+        out!("{}", serde_json::json!({"file": a, "hyps": hyps}));
+    }
+    Ok(())
+}
+
+/// For benchmarks where every file has its own vocabulary (wayu-ai/thai-contextasr-bench): one JSON object
+/// per line on stdin, {"id", "audio": path, "vocab": [terms] or null}; one line out per line
+/// in, {"id", "text"}. Each file is decoded whole, as the app decodes one part (Thai +
+/// English, digits on, no corrections). The model is loaded once. Not in the help.
+fn batch() -> Result<()> {
+    use std::io::BufRead;
+    let mut asr = asr::OpenThaiAsr::load(&model::model_dir())?;
+    for line in std::io::stdin().lock().lines() {
+        let job: serde_json::Value = serde_json::from_str(&line?)?;
+        let id = job["id"].clone();
+        let terms: Vec<&str> = job["vocab"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+        let vocabulary = poodpim::hotwords::Hotwords::new(&terms.join("\n"));
+        let path = job["audio"].as_str().ok_or_else(|| anyhow!("no audio in {job}"))?;
+        let text = match audio::load_audio(std::path::Path::new(path)) {
+            Ok(loaded) => poodpim::corrections::finish(&asr.transcribe(&loaded.audio, true, &vocabulary)?, &Default::default(), true),
+            Err(e) => {
+                eprintln!("{path}: {e:#}");
+                String::new()
+            }
+        };
+        out!("{}", serde_json::json!({"id": id, "text": text}));
+    }
+    Ok(())
+}
+
+/// As `batch`, with where the text is unsure (crate::glow): one line per job,
+/// {"id", "text", "flags": [{"start", "end", "word", "options"}]} (byte offsets in text).
+/// For asr-eval's lab/glow_check.py. Not in the help.
+fn glow() -> Result<()> {
+    use std::io::BufRead;
+    let mut asr = asr::OpenThaiAsr::load(&model::model_dir())?;
+    let fixes = poodpim::corrections::Corrections::default();
+    let finish = |t: &str| poodpim::corrections::finish(t, &fixes, true);
+    for line in std::io::stdin().lock().lines() {
+        let job: serde_json::Value = serde_json::from_str(&line?)?;
+        let terms: Vec<&str> = job["vocab"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+        let vocabulary = poodpim::hotwords::Hotwords::new(&terms.join("\n"));
+        let path = job["audio"].as_str().ok_or_else(|| anyhow!("no audio in {job}"))?;
+        let (text, flags) = match audio::load_audio(std::path::Path::new(path)) {
+            Ok(loaded) => {
+                let r = asr.transcribe_readings(&loaded.audio, true, &vocabulary)?;
+                let text = finish(&r.text);
+                let alts: Vec<String> = r.alternatives.iter().map(|a| finish(a)).collect();
+                let flags = poodpim::glow::flags(&text, &alts);
+                (text, flags)
+            }
+            Err(e) => {
+                eprintln!("{path}: {e:#}");
+                (String::new(), Vec::new())
+            }
+        };
+        let flags: Vec<serde_json::Value> = flags
+            .iter()
+            .map(|f| serde_json::json!({"start": f.range.start, "end": f.range.end, "word": &text[f.range.clone()], "options": f.options}))
+            .collect();
+        out!("{}", serde_json::json!({"id": job["id"].clone(), "text": text, "flags": flags}));
     }
     Ok(())
 }
@@ -303,15 +409,19 @@ fn uninstall() -> Result<()> {
     if !platform::confirm("ลบ PoodPim ออกจากเครื่องนี้?\n\nจะลบโปรแกรม การตั้งค่า และการเปิดเองตอนเปิดเครื่อง", "OK", "Cancel") {
         return Ok(());
     }
-    let delete_model = model::is_ready(&model::model_dir())
+    let has_model = model::is_ready(&model::model_dir()); // OpenThai2.0 goes either way
+    let delete_model = has_model
         && platform::confirm(
-            "ลบโมเดลถอดเสียง (2.4 GB) ด้วยไหม?\n\nกด OK = ลบ, Cancel = เก็บไว้ (ติดตั้งใหม่ภายหลังจะไม่ต้องดาวน์โหลดซ้ำ)",
+            &format!(
+                "ลบโมเดลถอดเสียง ({}) ด้วยไหม?\n\nกด OK = ลบ, Cancel = เก็บไว้ (ติดตั้งใหม่ภายหลังจะไม่ต้องดาวน์โหลดซ้ำ)",
+                model::SIZE_TEXT
+            ),
             "OK",
             "Cancel",
         );
     platform::stop_other_copies();
     match update::uninstall(delete_model) {
-        Ok(()) => platform::alert("ลบ PoodPim ออกจากเครื่องแล้ว"),
+        Ok(note) => platform::alert(&update::done_text(note.as_deref())),
         Err(e) => platform::alert(&format!("ถอนการติดตั้งไม่สำเร็จทั้งหมด: {e:#}")),
     }
     Ok(())
@@ -319,19 +429,27 @@ fn uninstall() -> Result<()> {
 
 fn download() -> Result<()> {
     let dir = model::model_dir();
-    if model::is_ready(&dir) {
-        out!("model already in {}", dir.display());
-        return Ok(());
+    // Already there: download() checks each file's SHA-256 (about 0.5 s) and fetches only a
+    // damaged one again, so a model that fails to load can be mended from here.
+    let present = model::is_ready(&dir);
+    if present {
+        out!("checking the model in {}", dir.display());
+    } else {
+        out!("downloading to {}", dir.display());
+        out!("{}", model::LICENCE_NOTE);
     }
-    out!("downloading to {}", dir.display());
-    let last = std::cell::Cell::new(0u64);
+    let last = std::cell::Cell::new(None::<u64>);
     model::download(&dir, &|done, total| {
         let pct = (done * 100).checked_div(total).unwrap_or(0);
-        if pct != last.get() {
-            last.set(pct);
-            eprint!("\r{pct:3}%  {:.2} / {:.2} GB", done as f64 / 1e9, total as f64 / 1e9);
+        if last.get() != Some(pct) {
+            last.set(Some(pct));
+            eprint!("\r{pct:3}%  {}", model::progress_text(done, total));
         }
     })?;
-    eprintln!("\ndone");
+    if present && last.get().is_none() {
+        out!("model already in {}: all files checked", dir.display());
+    } else {
+        eprintln!("\ndone");
+    }
     Ok(())
 }

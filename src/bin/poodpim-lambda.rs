@@ -4,7 +4,7 @@
 //!   POST /warm                  load the model if this instance is cold → {"load_ms": n}
 //!   POST /transcribe?mixed=1    body: WAV audio → {"text": "...", "audio_s": x, "ms": n}
 //!
-//! Model source: if `$POODPIM_MODEL_S3` is set (e.g. `s3://bucket/openthai-asr/`), the files are
+//! Model source: if `$POODPIM_MODEL_S3` is set (e.g. `s3://bucket/openthai21-edge/`), the files are
 //! downloaded to /tmp/model on the instance's first request with s5cmd (parallel ranged GETs;
 //! much faster than reading a multi-GB container image layer). Otherwise `$POODPIM_MODEL_DIR`.
 //! A Lambda instance serves one request at a time, so the desktop app waits for its
@@ -79,10 +79,10 @@ fn json(status: u16, value: serde_json::Value) -> Result<Response<Body>, Error> 
 fn vocabulary(header: &str) -> std::sync::Arc<Hotwords> {
     static LAST: Mutex<Option<(String, std::sync::Arc<Hotwords>)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap();
-    if let Some((h, v)) = last.as_ref() {
-        if h == header {
-            return v.clone();
-        }
+    if let Some((h, v)) = last.as_ref()
+        && h == header
+    {
+        return v.clone();
     }
     let v = std::sync::Arc::new(Hotwords::new(&poodpim::hotwords::from_header(header)));
     *last = Some((header.to_string(), v.clone()));

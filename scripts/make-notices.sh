@@ -35,8 +35,9 @@ below, whose licences ask for their text to go with copies of the app. Part 1 is
 libraries linked into the app; part 2 is the Rust crates it is made of. The source code of
 each crate in part 2 is available at https://crates.io/crates/<name>/<version> (it includes
 Symphonia, under the Mozilla Public License 2.0, used unmodified). On Windows, DirectML.dll
-comes with its own licence (LICENSE-DirectML.txt). The speech model is downloaded by the app
-separately, under its own licence (OpenMDW-1.1, in the model folder).
+comes with its own licence (LICENSE-DirectML.txt). The speech model, OpenThai2.1 ASR Edge by
+iApp Technology, is not part of the app: the app downloads it separately, under the OpenThai
+Community License 1.0 (its LICENSE and NOTICE are in the model folder).
 
 EOF
   rule

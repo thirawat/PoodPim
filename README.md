@@ -17,7 +17,7 @@
 <p align="center">
   <a href="https://github.com/thirawat/PoodPim/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/thirawat/PoodPim?color=0FA3A0&label=release"></a>
   <img alt="macOS 13.4+ (Apple silicon) and Windows 10/11" src="https://img.shields.io/badge/macOS%2013.4%2B%20%C2%B7%20Windows%2010%2F11-0B4F72">
-  <a href="https://openthai.ai/openthai2p0-asr-streaming?ref=powered-by"><img src="https://openthai.ai/img/badges/powered-by-openthai-asr.svg?v=2" alt="Powered by OpenThai ASR" height="20"></a>
+  <a href="https://openthai.ai/openthai2p1-asr-edge?ref=powered-by"><img src="https://openthai.ai/img/badges/powered-by-openthai-asr.svg?v=2" alt="Powered by OpenThai ASR" height="20"></a>
 </p>
 
 <p align="center">
@@ -32,32 +32,58 @@
 - **See the words as you speak** in a small pill at the bottom of the screen.
 - **Long dictation:** up to 10 minutes at a time, transcribed while you talk, so letting go waits ~1–2 s.
 - **Thai mixed with English,** with your own vocabulary (company, product and tech terms) and automatic corrections.
+- **Shows where it's unsure:** words the model wasn't sure of glow in the pill, and Recent
+  offers what else it may have been — pick one to copy the fixed text and remember it.
 - **Transcribe files:** recordings, videos and YouTube downloads to text, from the menu or the [command line](#command-line-and-ai-agents).
 - **For a team:** an optional transcription server on your own AWS account, for computers with little memory.
-- **Easy to keep:** one-line install; the app checks for updates and asks before updating.
+- **Easy to keep:** download and click to install (or one command); the app checks for updates and asks before updating.
 
 ## Install
 
-**macOS** (Apple silicon, macOS 13.4 or later), in Terminal:
+**macOS** (Apple silicon, macOS 13.4 or later): download
+**[PoodPim-mac.pkg](https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-mac.pkg)**
+and open it.
+
+1. macOS says it can't verify the package: click **Done**. (It isn't signed by Apple: PoodPim
+   is free and has no paid certificate.)
+2. Open **System Settings › Privacy & Security**, scroll down to "PoodPim-mac.pkg" was blocked,
+   click **Open Anyway**, enter your password and click **Open**. (macOS 14: right-click the
+   file › Open › Open.)
+3. The installer, in Thai or English: Continue, Agree to the licence, Install (your password).
+4. PoodPim opens by itself. Allow **Accessibility** and the **Microphone** when asked.
+
+**Windows** (10 / 11, 64-bit): download
+**[PoodPim-windows-setup.exe](https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-windows-setup.exe)**
+and open it.
+
+1. If the browser says the file isn't commonly downloaded, keep it (Edge: … › Keep).
+2. "Windows protected your PC": click **More info**, then **Run anyway**.
+3. The installer, in Thai or English: Next, I Agree, then Finish with **Open PoodPim** ticked.
+   It needs no administrator rights; only if the PC lacks the Microsoft Visual C++ Runtime does
+   it install that, and Windows asks once (click Yes).
+
+On first start the app offers to download the speech model (141 MB, once).
+
+**Or, in Terminal** (macOS):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/thirawat/PoodPim/main/install.sh | sh
 ```
 
-**Windows** (10 / 11, 64-bit), in PowerShell:
+**or in PowerShell** (Windows):
 
 ```powershell
 irm https://raw.githubusercontent.com/thirawat/PoodPim/main/install.ps1 | iex
 ```
 
-The installer downloads the latest release, checks it, installs it and opens it (on Windows
-it also installs the Microsoft Visual C++ Runtime if the PC lacks it). On first start the app
-offers to download the speech model (1 GB, once). The zips on the
-[releases page](https://github.com/thirawat/PoodPim/releases) work too, but macOS and Windows
-will ask whether to trust them.
+The command downloads the latest release, checks it, installs it and opens it, with no Open
+Anyway or SmartScreen step (on Windows it also installs the Microsoft Visual C++ Runtime if the
+PC lacks it). The zips on the [releases page](https://github.com/thirawat/PoodPim/releases)
+work too, but macOS and Windows will ask whether to trust them.
 
-To try a release candidate, put `POODPIM_VERSION=<tag>` before `sh` (macOS), or run
-`$env:POODPIM_VERSION='<tag>'` first (Windows), with the tag from the releases page.
+To try a release candidate, download the installer from its release page, or put
+`POODPIM_VERSION=<tag>` before `sh` (macOS), or run `$env:POODPIM_VERSION='<tag>'` first
+(Windows), with the tag from the releases page.
 
 On macOS, allow **Microphone** and **Accessibility** when asked: Accessibility lets the app
 see the talk key and paste.
@@ -77,9 +103,10 @@ The icon in the menu bar / tray shows the state (mic = ready, red = listening, a
 transcribing), and the pill at the bottom of the screen says what is happening. The text is
 pasted with ⌘V / Ctrl+V, and your clipboard is put back afterwards.
 
-**Settings…** has: local or team server, Thai + English or Thai only, numbers as digits, your
-vocabulary and corrections, the microphone, typing as you speak, words in the pill, copy only
-(don't paste), free memory when idle, start at login, updates, and uninstall.
+**Settings…** has: local or team server, Thai + English (your vocabulary helps with English
+words), numbers as digits, your vocabulary and corrections, the microphone, typing as you speak,
+words in the pill, copy only (don't paste), free memory when idle, start at login, updates, and
+uninstall.
 
 ### Vocabulary and corrections
 
@@ -147,7 +174,7 @@ What a program needs to know:
 - **Progress and errors** go to stderr. The exit code is 1 if any file couldn't be read, or
   was read only partly; the other files are still done.
 - **Model:** the same as the app's, on this computer. It must be downloaded
-  (`poodpim download`). While it runs it uses 1–2 GB of memory on top of the app.
+  (`poodpim download`). While it runs it uses about 0.4 GB of memory on top of the app.
 - **Your vocabulary** from the app is used. Your corrections aren't, unless you pass
   `--corrections <file>`; `poodpim config` shows where the file is.
 - `--thai-only`, `--no-digits` and `--no-vocabulary` match the app's settings; `--server`
@@ -156,7 +183,7 @@ What a program needs to know:
 | Command | Does |
 |---|---|
 | `poodpim transcribe <file>...` | transcribe files |
-| `poodpim download [--check]` | download the model (~1 GB) |
+| `poodpim download [--check]` | download the model (141 MB) |
 | `poodpim config` | show settings and file locations (API key hidden) |
 | `poodpim backend local\|lambda` | choose where speech is transcribed |
 | `echo "$KEY" \| poodpim server <url>` | set the team server and its API key |
@@ -168,7 +195,7 @@ What a program needs to know:
 |---|---|---|
 | Where | this computer | your team's own AWS account (Bangkok region) |
 | 6 s sentence | ~0.3 s | ~0.9 s · +13 s the first time after ~10 min unused |
-| Needs | the model (1 GB) and ~1 GB of memory | internet, a server URL and API key |
+| Needs | the model (141 MB) and ~0.4 GB of memory | internet, a server URL and API key |
 | Audio leaves the computer | no | yes, over HTTPS to your account |
 
 Setting up a server takes one command: [deploy/lambda/README.md](deploy/lambda/README.md).
@@ -217,13 +244,17 @@ cargo test
 
 ## Thanks
 
-Speech recognition by [OpenThai2.0-ASR-Streaming](https://huggingface.co/iapp/OpenThai2.0-ASR-Streaming-ONNX)
-from iApp Technology, released free in the OpenThai project.
+Speech recognition by [OpenThai2.1 ASR Edge](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205)
+from iApp Technology, part of the OpenThai project.
 
 ## Licence
 
 - **PoodPim** (this code, the logo and the demo): [MIT](LICENSE).
 - **Libraries built into the app:** listed with their licences in
   [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), which ships with the app.
-- **The speech model** isn't in this repository: the app downloads it from Hugging Face, under
-  its own licence, OpenMDW-1.1.
+- **The speech model**, [OpenThai2.1 ASR Edge](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205)
+  by iApp Technology, isn't in this repository or in the app: the app downloads it from Hugging
+  Face, with its `LICENSE` and `NOTICE`, into the model folder. It is under the OpenThai
+  Community License 1.0. It is free for personal use, research and testing, and for commercial
+  use by organisations earning USD 10 million a year or less. A larger organisation needs an
+  Enterprise License from iApp before commercial use (sale@iapp.co.th).

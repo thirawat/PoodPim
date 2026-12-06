@@ -21,7 +21,7 @@ pub struct Config {
     /// Lambda Function URL, e.g. https://xxxx.lambda-url.ap-southeast-7.on.aws/
     pub server_url: String,
     pub api_key: String,
-    /// Thai + English prompt (63) instead of Thai only (32).
+    /// Thai + English: decode with the user's vocabulary (beam search); off: greedy decoding only.
     pub mixed_english: bool,
     /// Put the previous clipboard back after pasting.
     pub restore_clipboard: bool,
@@ -29,7 +29,7 @@ pub struct Config {
     pub start_at_login: bool,
     /// Write numbers said in words as digits ("สองร้อยห้าสิบ" → "250"), see numbers.rs.
     pub numbers_as_digits: bool,
-    /// Free the local model's memory (~0.75 GB) after a while without dictation; it loads
+    /// Free the local model's memory (~0.4 GB) after a while without dictation; it loads
     /// again, while the user speaks, on the next press of the talk key.
     pub unload_when_idle: bool,
     /// Hands-free mode (tap the talk key): type each part as soon as it is transcribed, while
@@ -45,8 +45,6 @@ pub struct Config {
     /// system's default. E.g. the Mac's own one, so Bluetooth headphones keep playing in
     /// high quality instead of switching to their headset mode.
     pub microphone: String,
-    /// Said "later" to replacing the old full-precision model with the smaller int8 one.
-    pub model_upgrade_declined: bool,
 }
 
 impl Default for Config {
@@ -64,13 +62,15 @@ impl Default for Config {
             live_preview: true,
             copy_only: false,
             microphone: String::new(),
-            model_upgrade_declined: false,
         }
     }
 }
 
+/// The settings file's name in the data folder.
+pub const FILE: &str = "config.json";
+
 pub fn path() -> PathBuf {
-    crate::model::app_dir(dirs::config_dir()).join("config.json")
+    crate::model::app_dir(dirs::config_dir()).join(FILE)
 }
 
 fn read(p: &std::path::Path) -> Option<Config> {

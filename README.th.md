@@ -17,7 +17,7 @@
 <p align="center">
   <a href="https://github.com/thirawat/PoodPim/releases/latest"><img alt="เวอร์ชันล่าสุด" src="https://img.shields.io/github/v/release/thirawat/PoodPim?color=0FA3A0&label=release"></a>
   <img alt="macOS 13.4 ขึ้นไป (ชิป Apple) และ Windows 10/11" src="https://img.shields.io/badge/macOS%2013.4%2B%20%C2%B7%20Windows%2010%2F11-0B4F72">
-  <a href="https://openthai.ai/openthai2p0-asr-streaming?ref=powered-by"><img src="https://openthai.ai/img/badges/powered-by-openthai-asr.svg?v=2" alt="Powered by OpenThai ASR" height="20"></a>
+  <a href="https://openthai.ai/openthai2p1-asr-edge?ref=powered-by"><img src="https://openthai.ai/img/badges/powered-by-openthai-asr.svg?v=2" alt="Powered by OpenThai ASR" height="20"></a>
 </p>
 
 <p align="center">
@@ -34,28 +34,49 @@
 - **ไทยปนอังกฤษ:** ใส่ "คำศัพท์ของฉัน" และ "แก้คำ" ได้ ให้ชื่อบริษัท ชื่อสินค้า ศัพท์ในงาน ออกมาถูกบ่อยขึ้น
 - **ถอดเสียงจากไฟล์:** ไฟล์อัดเสียง วิดีโอ หรือคลิป YouTube เป็นข้อความ จากเมนูหรือ[จาก command line](#ใช้จาก-command-line-หรือให้-ai-เรียกใช้)
 - **ใช้กันทั้งทีมได้:** ตั้งเซิร์ฟเวอร์ถอดเสียงบน AWS ของทีมเองได้ เครื่องที่ RAM น้อยก็ใช้ได้
-- **ติดตั้งและอัปเดตง่าย:** ติดตั้งด้วยคำสั่งเดียว แอปเช็คเวอร์ชันใหม่เองและถามก่อนอัปเดตทุกครั้ง
+- **ติดตั้งและอัปเดตง่าย:** ดาวน์โหลดแล้วกดติดตั้งทีละขั้น (หรือใช้คำสั่งเดียว) แอปเช็คเวอร์ชันใหม่เองและถามก่อนอัปเดตทุกครั้ง
 
 ## ติดตั้ง
 
-**macOS** (Mac ชิป Apple M1 ขึ้นไป, macOS 13.4 ขึ้นไป) เปิดแอป **Terminal** (กด ⌘ Space พิมพ์ Terminal) แล้ววาง:
+**macOS** (Mac ชิป Apple M1 ขึ้นไป, macOS 13.4 ขึ้นไป) ดาวน์โหลด
+**[PoodPim-mac.pkg](https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-mac.pkg)**
+แล้วดับเบิลคลิก
+
+1. macOS จะเตือนว่าตรวจสอบไฟล์ไม่ได้ ให้กด **Done** (ตัวติดตั้งไม่ได้เซ็นกับ Apple เพราะ PoodPim แจกฟรี ไม่มีใบรับรองแบบเสียเงิน)
+2. เปิด **System Settings › Privacy & Security** เลื่อนลงล่าง จะเห็นว่า "PoodPim-mac.pkg" ถูกบล็อก
+   ให้กด **Open Anyway** ใส่รหัสผ่านเครื่อง แล้วกด **Open** (macOS 14: คลิกขวาที่ไฟล์ › Open › Open)
+3. ตัวติดตั้งจะพาไปทีละขั้น (เป็นภาษาไทยถ้า Mac ตั้งภาษาไทยไว้): กด Continue, กด Agree ยอมรับสัญญาอนุญาต แล้วกด Install (ใส่รหัสผ่านเครื่อง)
+4. ติดตั้งเสร็จ PoodPim จะเปิดเอง ดูไอคอนไมโครโฟนที่แถบเมนูด้านบนขวา
+
+**Windows 10 / 11** (64-bit) ดาวน์โหลด
+**[PoodPim-windows-setup.exe](https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-windows-setup.exe)**
+แล้วดับเบิลคลิก
+
+1. ถ้าเบราว์เซอร์เตือนว่าไฟล์นี้ไม่ค่อยมีคนดาวน์โหลด ให้เลือกเก็บไฟล์ไว้ (Edge: กด … › Keep)
+2. ถ้าขึ้นหน้าจอสีน้ำเงิน "Windows protected your PC" ให้กด **More info** แล้วกด **Run anyway**
+3. ตัวติดตั้งจะพาไปทีละขั้น: กด ต่อไป, กด ตกลง ยอมรับสัญญาอนุญาต แล้วกด เสร็จสิ้น โดยติ๊ก "เปิด PoodPim" ไว้
+   (ถ้า Windows ไม่ได้ตั้งภาษาไทย ตัวติดตั้งจะเป็นภาษาอังกฤษ: Next, I Agree, Finish)
+   ไม่ต้องใช้สิทธิ์ผู้ดูแลเครื่อง ถ้าเครื่องยังไม่มี Microsoft Visual C++ Runtime ตัวติดตั้งจะติดตั้งให้ (Windows จะถามสิทธิ์ ให้กด Yes)
+
+เปิดแอปครั้งแรก แอปจะถามให้ดาวน์โหลดโมเดลถอดเสียง (141 MB ครั้งเดียว)
+
+**หรือใช้คำสั่ง:** บน macOS เปิดแอป **Terminal** (กด ⌘ Space พิมพ์ Terminal) แล้ววาง:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/thirawat/PoodPim/main/install.sh | sh
 ```
 
-**Windows 10 / 11** (64-bit) เปิด **PowerShell** (กดปุ่ม Windows พิมพ์ PowerShell) แล้ววาง:
+บน Windows เปิด **PowerShell** (กดปุ่ม Windows พิมพ์ PowerShell) แล้ววาง:
 
 ```powershell
 irm https://raw.githubusercontent.com/thirawat/PoodPim/main/install.ps1 | iex
 ```
 
 คำสั่งนี้จะดาวน์โหลด PoodPim เวอร์ชันล่าสุด ตรวจว่าไฟล์ไม่เสียหาย ติดตั้ง และเปิดแอปให้เอง
-- ไม่ต้องลากแอปเอง และไม่ต้องกด "Open Anyway"
+- ไม่ต้องกด "Open Anyway" และไม่มีหน้าจอ "Windows protected your PC"
 - บน Windows จะมีทางลัดใน Start menu ให้ ถ้าเครื่องยังไม่มี Microsoft Visual C++ Runtime คำสั่งจะติดตั้งให้ (Windows จะถามสิทธิ์ ให้กด Yes)
-- เปิดแอปครั้งแรก แอปจะถามให้ดาวน์โหลดโมเดลถอดเสียง (1 GB ครั้งเดียว)
 
-ถ้าไม่สะดวกใช้คำสั่ง ดาวน์โหลดไฟล์ zip จาก[หน้า releases](https://github.com/thirawat/PoodPim/releases/latest) แล้วทำตามไฟล์ `README-TH.txt` ในนั้น
+ไฟล์ zip จาก[หน้า releases](https://github.com/thirawat/PoodPim/releases/latest) ก็ใช้ได้ แต่ macOS และ Windows จะถามว่าไว้ใจไฟล์ไหม ให้ทำตามไฟล์ `README-TH.txt` ในนั้น
 
 **สิทธิ์ที่ต้องให้บน macOS:** แอปจะขอเองตอนเปิดครั้งแรก
 - **ไมโครโฟน:** ใช้ฟังเสียงพูด
@@ -79,7 +100,7 @@ irm https://raw.githubusercontent.com/thirawat/PoodPim/main/install.ps1 | iex
 - **Recent › Fix a word…:** เปิดหน้าต่างแก้คำโดยใส่ข้อความนั้นไว้ให้ บอกคำที่ผิดกับคำที่ถูก ครั้งต่อไปแอปจะแก้ให้เอง
 - **Option ขวา (Mac)** ยังใช้พิมพ์สัญลักษณ์หรือเลื่อนเคอร์เซอร์ได้ตามเดิม (⌥E, ⌥←) **Alt ขวา (Windows)** เป็นปุ่มพูดอย่างเดียวระหว่างที่แอปเปิดอยู่ ส่วน Alt ซ้ายใช้ได้ตามปกติ
 
-**Settings…** มี: ถอดในเครื่องหรือใช้เซิร์ฟเวอร์ของทีม, ไทย + อังกฤษ หรือไทยอย่างเดียว, ตัวเลขเป็นเลข, คำศัพท์ของฉันและแก้คำ, เลือกไมโครโฟน (ใส่หูฟัง Bluetooth แล้วเสียงเพลงแย่ลงตอนพูด ให้เลือกไมค์ในตัวเครื่อง), พิมพ์ระหว่างพูด, แสดงคำในแถบลอย, คัดลอกอย่างเดียว (ไม่วางให้ เหมาะกับ Remote Desktop), คืน RAM เมื่อไม่ได้ใช้ 15 นาที, เปิดพร้อมเครื่อง, อัปเดต และถอนการติดตั้ง
+**Settings…** มี: ถอดในเครื่องหรือใช้เซิร์ฟเวอร์ของทีม, ไทยปนอังกฤษ (ใช้คำศัพท์ของฉันช่วยถอดคำอังกฤษ), ตัวเลขเป็นเลข, คำศัพท์ของฉันและแก้คำ, เลือกไมโครโฟน (ใส่หูฟัง Bluetooth แล้วเสียงเพลงแย่ลงตอนพูด ให้เลือกไมค์ในตัวเครื่อง), พิมพ์ระหว่างพูด, แสดงคำในแถบลอย, คัดลอกอย่างเดียว (ไม่วางให้ เหมาะกับ Remote Desktop), คืน RAM เมื่อไม่ได้ใช้ 15 นาที, เปิดพร้อมเครื่อง, อัปเดต และถอนการติดตั้ง
 
 ## คำศัพท์ของฉัน และแก้คำ
 
@@ -142,14 +163,14 @@ PoodPim.exe เป็นแอปแบบมีหน้าต่าง บน 
 สิ่งที่ AI หรือสคริปต์ควรรู้:
 - **ผลลัพธ์** ออกทาง stdout ไฟล์ละหนึ่งบรรทัด คั่นด้วย tab: ชื่อไฟล์, ความยาวเสียง, จำนวนท่อน, เวลาที่ใช้ถอด, ข้อความ
 - **ความคืบหน้าและ error** ออกทาง stderr ถ้ามีไฟล์ไหนอ่านไม่ได้หรืออ่านได้ไม่ครบ คำสั่งจะจบด้วย exit code 1 (ไฟล์อื่นยังถูกถอดตามปกติ)
-- **โมเดล** ใช้ตัวเดียวกับแอป ถอดในเครื่อง ต้องดาวน์โหลดไว้แล้ว (`poodpim download`) ระหว่างถอดใช้หน่วยความจำเพิ่มราว 1–2 GB นอกเหนือจากตัวแอป
+- **โมเดล** ใช้ตัวเดียวกับแอป ถอดในเครื่อง ต้องดาวน์โหลดไว้แล้ว (`poodpim download`) ระหว่างถอดใช้หน่วยความจำเพิ่มราว 0.4 GB นอกเหนือจากตัวแอป
 - **คำศัพท์ของฉัน** ถูกใช้ด้วยอัตโนมัติ แต่ **แก้คำ** ต้องใส่ `--corrections <ไฟล์>` เอง ดู path ของไฟล์ได้จาก `poodpim config`
 - `--thai-only`, `--no-digits`, `--no-vocabulary` ตรงกับตัวเลือกใน Settings ส่วน `--server` ใช้เซิร์ฟเวอร์ของทีมแทน
 
 | คำสั่ง | ทำอะไร |
 |---|---|
 | `poodpim transcribe <ไฟล์>...` | ถอดเสียงจากไฟล์ |
-| `poodpim download [--check]` | ดาวน์โหลดโมเดล (~1 GB) |
+| `poodpim download [--check]` | ดาวน์โหลดโมเดล (141 MB) |
 | `poodpim config` | ดูการตั้งค่าและตำแหน่งไฟล์ (ไม่แสดง API key) |
 | `poodpim backend local\|lambda` | เลือกถอดในเครื่องหรือใช้เซิร์ฟเวอร์ |
 | `echo "$KEY" \| poodpim server <url>` | ตั้งเซิร์ฟเวอร์ของทีมและ API key |
@@ -163,7 +184,7 @@ PoodPim.exe เป็นแอปแบบมีหน้าต่าง บน 
 |---|---|---|
 | ถอดที่ไหน | เครื่องนี้ | AWS Lambda ในบัญชี AWS ของทีมคุณเอง (กรุงเทพฯ) |
 | ประโยค 6 วินาที | ~0.3 วินาที | ~0.9 วินาที (ครั้งแรกหลังไม่ได้ใช้ ~10 นาที รอเพิ่มราว 13 วินาที) |
-| ต้องมี | โมเดล 1 GB และ RAM ราว 1 GB | อินเทอร์เน็ต, URL และ API key จากคนดูแลเซิร์ฟเวอร์ |
+| ต้องมี | โมเดล 141 MB และ RAM ราว 0.4 GB | อินเทอร์เน็ต, URL และ API key จากคนดูแลเซิร์ฟเวอร์ |
 | เสียงออกนอกเครื่อง | ไม่ | ใช่ (HTTPS ไปที่บัญชี AWS ของทีม) |
 | ค่าใช้จ่าย | ฟรี | ค่า AWS หลักสิบบาทต่อคนต่อเดือน แล้วแต่การใช้งาน |
 
@@ -216,11 +237,11 @@ PoodPim.exe เป็นแอปแบบมีหน้าต่าง บน 
 
 ## ขอบคุณ
 
-ถอดเสียงด้วยโมเดล [OpenThai2.0-ASR-Streaming](https://huggingface.co/iapp/OpenThai2.0-ASR-Streaming-ONNX)
-ของ iApp Technology ในโครงการ OpenThai ที่เปิดให้ใช้ฟรี
+ถอดเสียงด้วยโมเดล [OpenThai2.1 ASR Edge](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205)
+ของ iApp Technology ในโครงการ OpenThai
 
 ## สัญญาอนุญาต
 
 - **โค้ด โลโก้ และภาพตัวอย่างของ PoodPim:** [MIT](LICENSE) นำไปใช้ แก้ไข หรือแจกต่อได้ รวมถึงใช้เชิงพาณิชย์ ขอแค่คงข้อความลิขสิทธิ์ไว้
 - **ไลบรารีที่อยู่ในแอป:** ดูรายการและสัญญาอนุญาตได้ใน [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) ซึ่งติดไปกับตัวแอปด้วย
-- **โมเดลถอดเสียง:** ไม่ได้อยู่ใน repo นี้ แอปดาวน์โหลดจาก Hugging Face และใช้สัญญาอนุญาตของโมเดลเอง คือ OpenMDW-1.1
+- **โมเดลถอดเสียง** [OpenThai2.1 ASR Edge](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205) ของ iApp Technology ไม่ได้อยู่ใน repo นี้และไม่ได้ฝังอยู่ในแอป แอปดาวน์โหลดจาก Hugging Face พร้อมไฟล์ `LICENSE` และ `NOTICE` ของโมเดล ใช้สัญญาอนุญาต OpenThai Community License 1.0: ใช้ฟรีสำหรับงานส่วนตัว งานวิจัย และการทดลอง และใช้เชิงพาณิชย์ได้ฟรีถ้าองค์กรมีรายได้ไม่เกิน 10 ล้านดอลลาร์สหรัฐต่อปี องค์กรที่ใหญ่กว่านั้นต้องขอ Enterprise License จาก iApp ก่อนใช้เชิงพาณิชย์ (sale@iapp.co.th)

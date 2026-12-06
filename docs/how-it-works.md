@@ -23,15 +23,17 @@ the measurements behind each choice. To build it, see [building.md](building.md)
 
 ```
 talk key (CGEventTap / WH_KEYBOARD_LL) → cpal mic capture → resample to 16 kHz → trim silence
-  → cut at pauses → log-mel (128 bands, NeMo settings) → encoder.onnx
-  → RNN-T beam search over decoder_joint.onnx (with the vocabulary as hotwords)
+  → cut at pauses → log-mel (80 bands, normalised per band, NeMo settings) → encoder.onnx
+  → TDT beam search over decoder_joint.onnx (with the vocabulary as hotwords)
   → spaces, digits, corrections → clipboard + ⌘V / Ctrl+V → restore previous clipboard
 ```
 
-The model is [iapp/OpenThai2.0-ASR-Streaming-ONNX](https://huggingface.co/iapp/OpenThai2.0-ASR-Streaming-ONNX),
-a 640M-parameter FastConformer + RNN-T, run with ONNX Runtime linked statically into one Rust
-binary (~22 MB). Sessions are pinned to the CPU: ort's default device policy sends the model
-to CoreML on macOS, which is ~2× slower here.
+The model is [iapp/OpenThai2.1-ASR-Edge-20261205](https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205),
+a 33M-parameter FastConformer with a TDT decoder: each step also predicts how many 80 ms frames
+to move on, so silence passes in a few steps. It runs with ONNX Runtime, linked statically into
+one Rust binary (~22 MB). Sessions are pinned to the CPU: ort's default device policy sends the
+model to CoreML on macOS, which was ~2× slower (measured with OpenThai2.0). Versions up to
+1.0.10 used OpenThai2.0 ASR Streaming (640M parameters, RNN-T, ~1 GB).
 
 The overall design (global hotkey → recorder with silence trim → local ASR → ⌘V insertion
 that borrows the clipboard) follows what REA found when inspecting Spokenly.app. No Spokenly
@@ -148,16 +150,35 @@ and Latin words get spaces around them in Thai text.
 ## Vocabulary and corrections
 
 The model hears many English words in Thai speech but spells them by ear ("จีพียู",
-"เอ็นเดีย"). Three things help, in Thai + English mode:
+"เอ็นเดีย"). Three things help while Thai + English is on (Settings › ไทยปนอังกฤษ; off, or
+`--thai-only` in the CLI, decoding is greedy without the vocabulary):
 
-- **Hotwords.** Words in the user's vocabulary file (created from
-  [assets/vocabulary.txt](../assets/vocabulary.txt), ~340 tech terms and words Thai developers
-  say in English) are favoured while decoding: beam search (6 hypotheses, batched into one
-  decoder call per step, up to 3 pieces per 80 ms frame) over a character trie of the terms,
-  so any way the model splits a word into pieces matches, with a bonus per matching piece
-  that is taken back if the match fails. The list is reloaded when the file changes, and sent
-  to the serverless backend in the `x-poodpim-vocabulary` header. An empty list means plain
-  greedy decoding.
+- **Hotwords.** Words in the user's vocabulary file are favoured while decoding. The file is
+  created from [assets/vocabulary.txt](../assets/vocabulary.txt), ~340 tech terms and words
+  Thai developers say in English. Decoding is a TDT beam search with 6 hypotheses. Each
+  hypothesis is on its own frame, and those on the earliest frame go through the decoder in one
+  batched call, with up to 10 pieces per 80 ms frame. The terms are kept in a character trie,
+  so any way the model splits a word into pieces matches. Each matching piece earns a bonus of
+  1.0, which is taken back if the match fails. The list is reloaded when the file changes and
+  sent to the serverless backend in the `x-poodpim-vocabulary` header. An empty list means
+  plain greedy decoding.
+- **The model's own reading is kept too.** Hypotheses part-way through a hotword carry
+  bonus they may lose, and could fill the whole beam: the speech they replaced was then lost
+  for good ("ลองถามแชท GPT กับ Gemini ดูก่อนแล้วค่อยเขียนโค้ด" came out as "…กับ Cwindows").
+  So besides the 6 best, the beam keeps the 2 best by the model's score alone. With OpenThai2.0, on both sets
+  below this lowered CER (tech 24.0 → 23.2%, BA 26.0 → 24.9%) and found more English words
+  (63.0 → 65.2%, 50.0 → 51.2%) at no measurable cost in time; beams of 8 or 12 without it
+  did less well.
+- **Unsure words glow.** Besides its best reading, the beam leaves others: the best by the
+  model alone, its 2nd and 3rd, and a greedy decode of the same encoder output. Where they
+  disagree with the typed text, the pill shows the words in yellow for a few seconds, and
+  menu › Recent offers the other readings; picking one copies the fixed text and can save it
+  as a correction. A pick is only offered to be remembered when it is safe as a rule: an
+  English word of three letters or more, or a Thai stretch of four letters or more without
+  commas. In the prototype (asr-eval lab/ot21) this flagged 10 / 6 / 6% of the text on the user's
+  recordings / tech / BA clips, and 53 / 63 / 74% of what it flagged was wrong (11–25% of all
+  text is). Voting between the readings didn't
+  lower errors: they come from one model and make the same mistakes.
 - **Acronyms.** Tech acronyms spelled in Thai are written in Latin ("จีพียู" → "GPU").
 - **Corrections.** Replacements applied after decoding, in the app, so with either backend
   (lines `heard, heard = wanted`; started from [assets/corrections.txt](../assets/corrections.txt)).
@@ -169,17 +190,21 @@ Both files start from the defaults, and a copy of the default is kept beside eac
 (`*.txt.orig`): while a file is unedited it follows newer defaults; once edited it is left
 alone.
 
-Measured on [tools/asr-eval](../tools/asr-eval/eval.py) (60 clips of fast Thai/English tech
-talk), against greedy fp32: CER 23.4% vs 25.5%, English words of the subtitles found 59% vs
-39%; decoding took 1.8× as long, but with the int8 encoder the whole run used 31% less CPU
-time. Short words that sound like Thai ones (LINE ~ "ไลน์") cause false matches, so the
-default list leaves them out (also "Facebook", which turned "เฟส", phase, into Facebook).
-Slowing the audio down before decoding did not help.
+Measured with asr-eval's prototype of this decoder (lab/ot21, RESULTS.md), as CER after the
+app's clean-up on the user's own recordings / 60 tech clips / 36 BA clips:
 
-A second set, `POODPIM_EVAL_SET=ba` (36 clips of project-management and Agile talks by three
-speakers), has subtitles that are partly machine-made, so its CER is only good for comparing
-conditions: there the default list raises English words found from 33% to 49%, and CER falls
-from 28.1% to 26.2%.
+| Decoding | CER (mine / tech / BA) |
+|---|---|
+| greedy | 13.71 / 23.86 / 24.71% |
+| beam with the vocabulary | 10.73 / 23.65 / 24.69% |
+| a bonus of 2.0 per piece (OpenThai2.0's setting) | 13.23 / 25.14 / 26.76% |
+
+- With the vocabulary, the English words found on the user's recordings went from 67% to 78%.
+- The bonus of 2.0 pulled in terms that weren't said.
+- Short words that sound like Thai ones (LINE ~ "ไลน์") cause false matches, so the default
+  list leaves them out. It also leaves out "Facebook", which turned "เฟส", phase, into Facebook.
+- The BA clips' subtitles are partly machine-made, so their CER is only good for comparing
+  conditions.
 
 ## Transcribing a file
 
@@ -189,7 +214,7 @@ From a video they take the first audio track.
 
 - The file is read a piece at a time (`audio::MediaReader`), ~27 s ahead of the last cut, and
   what was sent is dropped, so memory doesn't grow with the file's length: a 62 min job peaks
-  at 1.16 GB footprint for the whole app, against 0.65 GB idle with the model.
+  at 1.16 GB footprint for the whole app, against 0.65 GB idle with the model (measured with OpenThai2.0).
 - Each part is at most 25 s, as in dictation. One line is written per part as each part is
   done ([src/filejob.rs](../src/filejob.rs)), so Cancel or Quit keeps what was done.
 - The output is `<name>.txt` next to the file, `<name> (2).txt` if taken, Downloads if that
@@ -206,34 +231,44 @@ From a video they take the first audio track.
 
 ## The model
 
-The int8 build (~1 GB) is downloaded once, from a fixed revision of the Hugging Face repo, into
-`$POODPIM_MODEL_DIR` or the per-user data folder:
+OpenThai2.1 ASR Edge is downloaded once (141 MB: `encoder.onnx` 115 MB, `decoder_joint.onnx`
+26 MB, `tokenizer.model`, `meta.json`, `LICENSE`, `NOTICE`). It comes from a fixed revision of
+iApp's Hugging Face repo and goes into `$POODPIM_MODEL_DIR` or the per-user data folder:
 
-- macOS: `~/Library/Application Support/poodpim/openthai-asr`
-- Windows: `%APPDATA%\poodpim\openthai-asr`
+- macOS: `~/Library/Application Support/poodpim/openthai2.1-asr-edge`
+- Windows: `%APPDATA%\poodpim\openthai2.1-asr-edge`
 
 The download carries on where it stopped after a dropped connection or a restart, and each
 file is checked against its SHA-256 before use.
 
-- **int8 encoder.** Versions before 1.0.2 downloaded the fp32 encoder (2.6 GB of RAM). The app
-  offers once to replace it and deletes the fp32 files after the int8 model has loaded. On
-  tools/asr-eval int8 was as accurate (CER 26.0% vs 25.5%, within noise) with 0.99 GB instead
-  of 2.64 GB of RAM and a 2.3× faster encoder.
-- **int8 decoder.** `decoder_joint.int8.onnx` (27 MB instead of 102 MB) comes from this repo's
-  [model-decoder-int8-1](https://github.com/thirawat/PoodPim/releases/tag/model-decoder-int8-1)
-  release, made with [tools/quantize-decoder.py](../tools/quantize-decoder.py). A model
-  downloaded before it existed gets it in the background, loaded once you're not dictating;
-  without it the fp32 decoder is used. Equally accurate on tools/asr-eval (CER 24.0 vs 23.9%
-  on the tech set, 26.0 vs 26.0% on the BA set), and the beam search spends 2.7× less time in
-  the decoder.
+- **fp32.** An int8 build halves the download and decodes ~25% faster. In the prototype,
+  though, its greedy CER on the user's recordings was 1.55 points worse (13.23 → 14.78%), so
+  fp32 ships. The fp32 files also come straight from iApp's repo, unchanged.
+- **Tokens** are read from `tokenizer.model` when the model loads, by a small protobuf reader
+  ([src/tokenizer.rs](../src/tokenizer.rs)). So no part of the model is built into the app.
+- **Moving off OpenThai2.0.** Versions up to 1.0.10 kept OpenThai2.0 ASR Streaming (int8,
+  ~1 GB) in `poodpim/openthai-asr`.
+  - A newer version that finds only that folder offers the 2.1 download.
+  - Once 2.1 has loaded, the app deletes 2.0's files there by name, and then the folder if it
+    is empty. Only known 2.0 files are deleted. Links are never followed: a link is removed,
+    never what it points to, and if the folder itself is a link nothing in it is touched.
+    Any other file stays.
+  - With the team server (Lambda) chosen, no 2.1 load comes, so the same delete runs once at
+    start instead.
+  - Windows won't delete a file that is still open. Such a file is tried again at the next
+    start; `.remove-2.0` in the data folder marks that.
+- **Licence.** The model is under the OpenThai Community License 1.0. It is free for personal
+  use, research and testing, and for commercial use by organisations earning USD 10 million a
+  year or less. A larger organisation needs iApp's Enterprise License (sale@iapp.co.th) before
+  commercial use. The download prompt says so in one line.
 
 ## Serverless backend
 
 | | Local | Serverless (AWS Lambda) |
 |---|---|---|
-| Where | this computer (int8 model, ~1 GB RAM) | Lambda in ap-southeast-7 (int8 model) |
+| Where | this computer (~0.4 GB RAM) | Lambda in ap-southeast-7 (the same model) |
 | 6 s sentence | ~0.3 s | ~0.9 s warm · first use after ~10 min idle: +13 s cold start |
-| Needs | model download (1 GB) | internet, server URL + API key |
+| Needs | model download (141 MB) | internet, server URL + API key |
 | Audio leaves the machine | no | yes (HTTPS to your own AWS account) |
 
 - The app wakes the Lambda as soon as the talk key goes down, so most of a cold start happens
@@ -246,7 +281,7 @@ file is checked against its SHA-256 before use.
 
 ## Freeing memory when idle
 
-"Free memory when idle" (off by default) frees the local model (~0.75 GB) after 15 minutes
+"Free memory when idle" (off by default) frees the local model (~0.4 GB) after 15 minutes
 without dictation. The next press of the talk key records at once and loads the model while
 you speak (about 1–3 s), so only a short sentence waits a little longer.
 
@@ -269,6 +304,10 @@ you speak (about 1–3 s), so only a short sentence waits a little longer.
 - **Settings** is a WKWebView ([assets/settings.html](../assets/settings.html)). While it is
   open the app gets a Dock icon and an Edit menu (⌘C / ⌘V in the fields).
 - Start at login is a LaunchAgent in `~/Library/LaunchAgents/local.poodpim.app.plist`.
+- **PoodPim-mac.pkg** ([scripts/installer/macos](../scripts/installer/macos)) puts the same
+  signed PoodPim.app in `/Applications` (only there), after quitting a running copy, then gives
+  it to the logged-in user, removes their `~/Applications` copy and opens it. Updates still go
+  through the zip and the app's own `install.sh`; the pkg's receipt just goes stale.
 
 ## Windows specifics
 
@@ -283,9 +322,14 @@ you speak (about 1–3 s), so only a short sentence waits a little longer.
   with Edge on Windows 10; without it the app offers Microsoft's download page). Server URL /
   API key prompts are InputBox dialogs; alerts are topmost message boxes.
 - **Runtime.** The zip ships `DirectML.dll` next to the exe (the prebuilt ONNX Runtime for
-  Windows always links it) and needs the Visual C++ runtime, which install.ps1 installs when
-  missing.
+  Windows always links it) and needs the Visual C++ runtime, which install.ps1 and the setup
+  install when missing.
 - Start at login is the `HKCU\…\Run` registry key.
+- **PoodPim-windows-setup.exe** ([scripts/installer/windows](../scripts/installer/windows/poodpim.nsi))
+  writes what install.ps1 writes: the zip's files in `%LOCALAPPDATA%\Programs\PoodPim` (or the
+  folder the app last registered), the Start menu shortcut and the Settings › Apps key. It has no
+  uninstaller of its own (Settings › Apps runs `PoodPim.exe --uninstall`), and updates still use
+  the zip.
 
 ## Source map
 
@@ -295,10 +339,11 @@ you speak (about 1–3 s), so only a short sentence waits a little longer.
 | [src/audio.rs](../src/audio.rs) | microphone, resampler, silence trim, reading WAV and media files |
 | [src/segment.rs](../src/segment.rs), [src/pipeline.rs](../src/pipeline.rs) | cut at pauses, transcribe while recording |
 | [src/features.rs](../src/features.rs) | log-mel features (Slaney mel filters, matches librosa) |
-| [src/asr.rs](../src/asr.rs) | ONNX sessions, warm-up, beam search with hotwords |
+| [src/tokenizer.rs](../src/tokenizer.rs) | the pieces of tokenizer.model (minimal protobuf reader) |
+| [src/asr.rs](../src/asr.rs) | ONNX sessions, warm-up, greedy TDT, TDT beam search with hotwords |
 | [src/numbers.rs](../src/numbers.rs), [src/corrections.rs](../src/corrections.rs), [src/hotwords.rs](../src/hotwords.rs) | digits, corrections, vocabulary |
 | [src/inserter.rs](../src/inserter.rs) | paste and clipboard restore |
-| [src/model.rs](../src/model.rs) | model download and data folder |
+| [src/model.rs](../src/model.rs) | model download, data folder, removing OpenThai2.0 |
 | [src/filejob.rs](../src/filejob.rs) | Transcribe a file… |
 | [src/overlay.rs](../src/overlay.rs) | the pill |
 | [src/settings.rs](../src/settings.rs) | the Settings window |

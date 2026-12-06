@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PoodPim-mac.pkg: the Installer wizard (Introduction, Licence, Install, Summary).
+     scripts/package-macos.sh puts in the version and builds it with productbuild;
+     the pages are <lang>.lproj/*.html, picked by the Mac's language. -->
+<installer-gui-script minSpecVersion="2">
+  <title>PoodPim</title>
+  <welcome file="welcome.html" mime-type="text/html"/>
+  <license file="license.html" mime-type="text/html"/>
+  <conclusion file="conclusion.html" mime-type="text/html"/>
+  <options customize="never" hostArchitectures="arm64" require-scripts="false"/>
+  <allowed-os-versions>
+    <os-version min="13.4"/>
+  </allowed-os-versions>
+  <!-- /Applications on the startup disk only: no per-user or other-volume choice. -->
+  <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
+  <choices-outline>
+    <line choice="local.poodpim.pkg"/>
+  </choices-outline>
+  <choice id="local.poodpim.pkg" visible="false" title="PoodPim">
+    <pkg-ref id="local.poodpim.pkg"/>
+  </choice>
+  <pkg-ref id="local.poodpim.pkg" version="@VERSION@" onConclusion="none">PoodPim.pkg</pkg-ref>
+</installer-gui-script>

@@ -1,36 +1,70 @@
-//! Where the OpenThai ASR model lives, and downloading it from Hugging Face.
+//! Where the speech model (OpenThai2.1 ASR Edge) lives, downloading it from Hugging Face, and
+//! removing the model that versions up to 1.0.10 used (OpenThai2.0 ASR Streaming).
 
 use std::path::{Path, PathBuf};
 
 #[cfg(feature = "desktop")]
-pub use download::{download, download_decoder_int8, remote_sizes};
+pub use download::{download, remote_sizes, remove_damaged};
+
+/// The model's licence in one line, for the command line (`poodpim download`). The app's
+/// prompt has the same in Thai.
+pub const LICENCE_NOTE: &str = "The model is under the OpenThai Community License 1.0 (LICENSE in the model folder): \
+free to use, except that an organisation earning over USD 10 million a year needs an Enterprise License \
+from iApp (sale@iapp.co.th) to use it commercially.";
+
+/// The speech model's name, for people.
+pub const NAME: &str = "OpenThai2.1 ASR Edge";
+
+/// `poodpim --version`: the app's version and the model it uses.
+pub fn version_line() -> String {
+    format!("poodpim {} ({NAME})", env!("CARGO_PKG_VERSION"))
+}
+
+/// The model files the app loads (OpenThai2.1 ASR Edge).
+pub const ENCODER: &str = "encoder.onnx";
+pub const DECODER: &str = "decoder_joint.onnx";
+pub const TOKENIZER: &str = "tokenizer.model";
+/// The model's folder in the data folder.
+pub const FOLDER: &str = "openthai2.1-asr-edge";
+/// What the download weighs, for people (the sizes in `download::FILES` add up to it).
+pub const SIZE_TEXT: &str = "141 MB";
+
+/// Download progress for people: "12 / 141 MB".
+pub fn progress_text(done: u64, total: u64) -> String {
+    format!("{} / {} MB", (done as f64 / 1e6).round(), (total as f64 / 1e6).round())
+}
+/// Where OpenThai2.0 was kept, in the data folder.
+pub const OLD_FOLDER: &str = "openthai-asr";
+/// In the data folder while some of OpenThai2.0's files couldn't be deleted (Windows: a file
+/// still open); the next start tries again.
+pub const OLD_MARKER: &str = ".remove-2.0";
+/// OpenThai2.0's files as versions up to 1.0.10 downloaded them (the int8 build, the older
+/// fp32 one, the int8 decoder from PoodPim's release, the zip they came in). A partial
+/// download of each ends in `.part`.
+const OLD_FILES: [&str; 9] = [
+    "encoder.int8.onnx",
+    "encoder.int8.onnx.data",
+    "encoder.onnx",
+    "encoder.onnx.data",
+    "decoder_joint.onnx",
+    "decoder_joint.int8.onnx",
+    "tokens.txt",
+    "LICENSE",
+    "openthai2.0-asr-streaming-int8.asr.zip",
+];
 
 #[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-/// A fixed revision of the model repo: the files PoodPim was tuned and tested with, whatever
-/// changes there later (download() checks each file's SHA-256 against this revision).
-const REPO_URL: &str = "https://huggingface.co/iapp/OpenThai2.0-ASR-Streaming-ONNX/resolve/9f142a43e4d35a422c1c7dac40772ef707387ebc";
-/// The int8 build: encoder.int8.onnx, decoder_joint.onnx, tokens.txt (+ the weights file).
-/// On a 60-clip benchmark of fast Thai/English speech it was as accurate as fp32 (CER within
-/// half a point) with 0.99 GB instead of 2.6 GB of RAM and a 2.3x faster encoder.
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-const ZIP_NAME: &str = "openthai2.0-asr-streaming-int8.asr.zip";
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-const DATA_NAME: &str = "encoder.int8.onnx.data";
-const REQUIRED: [&str; 2] = ["decoder_joint.onnx", "tokens.txt"];
-/// decoder_joint.onnx quantized to int8 (tools/quantize-decoder.py), from PoodPim's own GitHub
-/// release: as accurate on tools/asr-eval, 2.7x faster beam search. Optional: without it (an
-/// older download, or no network) the fp32 decoder is used.
-pub const DECODER_INT8: &str = "decoder_joint.int8.onnx";
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-const RELEASE_URL: &str = "https://github.com/thirawat/PoodPim/releases/download/model-decoder-int8-1";
+/// A fixed revision of iApp's repo: the files PoodPim was measured with (asr-eval lab/ot21),
+/// whatever changes there later. download() checks each file's SHA-256.
+const REPO_URL: &str = "https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205/resolve/783ff111a86527de0997a4ab9293a4b5fec84096";
 
-/// `$POODPIM_MODEL_DIR`, else `<data dir>/poodpim/openthai-asr`
+/// `$POODPIM_MODEL_DIR`, else `<data dir>/poodpim/openthai2.1-asr-edge`
 /// (macOS: ~/Library/Application Support, Windows: %APPDATA%).
 pub fn model_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("POODPIM_MODEL_DIR") {
         return PathBuf::from(d);
     }
-    app_dir(dirs::data_dir()).join("openthai-asr")
+    app_dir(dirs::data_dir()).join(FOLDER)
 }
 
 /// `<base>/poodpim`. The app used to be called thocr: on first use, its old folder
@@ -79,35 +113,83 @@ pub fn ensure_dir(dir: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(target))
 }
 
+/// The files the app loads are all in `dir` (meta.json, LICENSE and NOTICE are downloaded for
+/// people, not loaded).
 pub fn is_ready(dir: &Path) -> bool {
-    REQUIRED.iter().all(|f| dir.join(f).is_file()) && encoder_path(dir).is_some()
+    [ENCODER, DECODER, TOKENIZER].iter().all(|f| dir.join(f).is_file())
 }
 
-/// The encoder graph: the int8 build if present, else full precision (`encoder.onnx`, what
-/// versions before 1.0.2 downloaded). Each needs its weights file (`<name>.data`) beside it.
-pub fn encoder_path(dir: &Path) -> Option<PathBuf> {
-    ["encoder.int8.onnx", "encoder.onnx"]
-        .iter()
-        .map(|f| dir.join(f))
-        .find(|p| p.is_file() && p.with_extension("onnx.data").is_file())
+/// Whether OpenThai2.0's files are in the data folder `data` (from a version up to 1.0.10).
+/// A folder that is a link doesn't count: `remove_old_model` leaves it alone.
+pub fn has_old_model(data: &Path) -> bool {
+    let old = data.join(OLD_FOLDER);
+    !is_link(&old) && OLD_FILES.iter().any(|f| old.join(f).is_file())
 }
 
-/// The decoder: the int8 one if it has been downloaded, else the fp32 one from the zip.
-pub fn decoder_path(dir: &Path) -> PathBuf {
-    let int8 = dir.join(DECODER_INT8);
-    if int8.is_file() { int8 } else { dir.join("decoder_joint.onnx") }
+fn is_link(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
 }
 
-/// The model in `dir` is the old full-precision one only (worth replacing with int8).
-pub fn is_fp32_only(dir: &Path) -> bool {
-    encoder_path(dir).is_some_and(|p| p.file_name().is_some_and(|n| n == "encoder.onnx"))
+/// What `remove_old_model` did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OldModel {
+    /// None of OpenThai2.0's files are left.
+    Gone,
+    /// Some couldn't be deleted (Windows: still open). OLD_MARKER is set for the next start.
+    Retry,
+    /// Not done: the model in use (`current`) is in OpenThai2.0's folder, or that folder is a
+    /// link (to a folder somewhere else, maybe a backup: nothing there is deleted).
+    Skipped,
 }
 
-/// Deletes the full-precision encoder (2.4 GB) once the int8 one is in place.
-pub fn remove_fp32(dir: &Path) {
-    if encoder_path(dir).is_some_and(|p| p.file_name().is_some_and(|n| n == "encoder.int8.onnx")) {
-        let _ = std::fs::remove_file(dir.join("encoder.onnx"));
-        let _ = std::fs::remove_file(dir.join("encoder.onnx.data"));
+/// Deletes OpenThai2.0's files from `<data>/openthai-asr` by name, and the folder if that
+/// leaves it empty. Anything else in the folder stays, and so does the folder then.
+/// - A file that is a link is removed as a link; what it points to stays.
+/// - If the folder itself is a link, nothing is deleted: links are never followed.
+/// - Nothing is deleted when the model in use (`current`) is in that folder: 2.0 and 2.1
+///   share file names (decoder_joint.onnx, LICENSE).
+///
+/// A failed delete leaves `<data>/.remove-2.0`, so that the next start tries again. Once
+/// everything is gone, the marker goes too.
+pub fn remove_old_model(data: &Path, current: &Path) -> OldModel {
+    let old = data.join(OLD_FOLDER);
+    let marker = data.join(OLD_MARKER);
+    let same = match (old.canonicalize(), current.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => old == current,
+    };
+    if same || is_link(&old) {
+        let _ = std::fs::remove_file(&marker);
+        return OldModel::Skipped;
+    }
+    let mut failed = false;
+    for name in OLD_FILES {
+        for f in [name.to_string(), format!("{name}.part")] {
+            let p = old.join(&f);
+            let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+            if meta.is_dir() {
+                continue; // a folder with that name isn't one of 2.0's files
+            }
+            match std::fs::remove_file(&p) {
+                Ok(()) => eprintln!("removed OpenThai2.0's {}", p.display()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    eprintln!("can't remove {}: {e}", p.display());
+                    failed = true;
+                }
+            }
+        }
+    }
+    // The folder itself, if it is a real one (not a link) and now empty.
+    if std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
+        let _ = std::fs::remove_dir(&old);
+    }
+    if failed {
+        let _ = std::fs::write(&marker, b"");
+        OldModel::Retry
+    } else {
+        let _ = std::fs::remove_file(&marker);
+        OldModel::Gone
     }
 }
 
@@ -121,62 +203,120 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
-use super::{DATA_NAME, DECODER_INT8, RELEASE_URL, REPO_URL, ZIP_NAME, is_ready};
+use super::{DECODER, ENCODER, REPO_URL, TOKENIZER, is_ready};
 
-/// The files to download, their sizes, SHA-256 and where they are (the pinned revision in
-/// `REPO_URL`, the int8 decoder in PoodPim's release).
-const FILES: [(&str, u64, &str, &str); 4] = [
-    (DATA_NAME, 883_175_424, "39176685a17087bc45a2a002cdc760951ccc4781693780a59db2b2a05ae964a5", REPO_URL),
-    (ZIP_NAME, 109_014_005, "6714a3333dbbef388aab0a0623a73da19953d9473dc59b98a77dda1a48911553", REPO_URL),
-    ("LICENSE", 2_619, "116493ed1369502b5e29cc559a8fa009a371bae926e769038ebb09885b091221", REPO_URL),
-    DECODER_INT8_FILE,
+/// The files to download from the pinned revision in `REPO_URL`: (name in the model folder,
+/// path in the repo, size, SHA-256). Never ctc.onnx: the app uses the TDT head only.
+pub(super) const FILES: [(&str, &str, u64, &str); 6] = [
+    (ENCODER, "onnx/encoder.onnx", 115_283_854, "8a0ea0e3d1b840b69cbc2feeabbf00e11a7c15ca9acc5928b88788cdaa7917e1"),
+    (DECODER, "onnx/decoder_joint.onnx", 25_941_828, "e6639872668e2707c9af28f59abca759940e5b5d308972df3fa077d25456c9e2"),
+    (TOKENIZER, "onnx/tokenizer.model", 41_929, "c822212df292d1f21ed12733a45e5c6dc646e9cb566026f88f47ec7827b6f3a6"),
+    ("meta.json", "onnx/meta.json", 441, "22a041ce7206149c640053c78f77f450bf4eea01fe0b26c244e3e8d884fa143c"),
+    ("LICENSE", "LICENSE", 8_308, "ca77173c071044fa3b827c105e55da74207a28c4ff393795a1e5a908ee993462"),
+    ("NOTICE", "NOTICE", 1_430, "259104b007d67cde08eba9b3a18472202083025eb6947d23f5f6f4c00d38d0b8"),
 ];
-const DECODER_INT8_FILE: (&str, u64, &str, &str) =
-    (DECODER_INT8, 26_924_845, "f5f5a06684cb64e94487d9b1d411ec0829c7a6fa5c1af74c87c0e1a9577f6c7e", RELEASE_URL);
 /// Tries per file. Each try carries on from the bytes already saved.
 const ATTEMPTS: u32 = 6;
+/// Tries per file in all, however much each one gets: a server that sends a little and then
+/// drops the connection, again and again, can't keep a download going for ever.
+const MAX_TRIES: u32 = 100;
 /// No bytes for this long: the connection is stuck, start a new one (resuming).
 const STALL: Duration = Duration::from_secs(45);
 
-/// Downloads the int8 ONNX model (~1 GB). `progress(done_bytes, total_bytes)` is called as it goes.
+/// Downloads the model (141 MB). `progress(done_bytes, total_bytes)` is called as it goes.
 /// An interrupted download carries on where it stopped (also after quitting the app), and
-/// every file is checked against its SHA-256 before it is used.
+/// every file is checked against its SHA-256 before it is used. A file already there is
+/// checked too (about 0.5 s for the model, only here, never at start), and downloaded again
+/// if it was damaged on disk.
 pub fn download(dir: &Path, progress: &dyn Fn(u64, u64)) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let total: u64 = FILES.iter().map(|f| f.1).sum();
+    let total: u64 = FILES.iter().map(|f| f.2).sum();
     let mut done = 0u64;
-    for (f, size, sha, base) in FILES {
-        let dest = dir.join(f);
-        if !(dest.is_file() && dest.metadata()?.len() == size) {
-            fetch(base, f, &dest, size, sha, &|n| progress(done + n, total))?;
+    for (name, remote, size, sha) in FILES {
+        let dest = dir.join(name);
+        if !have_good_copy(&dest, size, sha)? {
+            fetch(REPO_URL, remote, &dest, size, sha, &|n| progress(done + n, total))?;
         }
         done += size;
     }
-    let zip_path = dir.join(ZIP_NAME);
-    let mut archive = zip::ZipArchive::new(File::open(&zip_path)?)?;
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        let Some(name) = entry.enclosed_name().and_then(|p| p.file_name().map(PathBuf::from)) else { continue };
-        // Through a temporary name: a file cut short (app quit mid-way) is never taken for a
-        // finished one.
-        let dest = dir.join(&name);
-        let tmp = part_path(&dest);
-        let mut out = File::create(&tmp)?;
-        std::io::copy(&mut entry, &mut out)?;
-        out.sync_all()?;
-        std::fs::rename(&tmp, &dest)?;
-    }
-    std::fs::remove_file(zip_path)?;
     if !is_ready(dir) {
         return Err(anyhow!("model files missing after download in {}", dir.display()));
     }
     Ok(())
 }
 
-/// Adds the int8 decoder to a model downloaded before it existed (27 MB).
-pub fn download_decoder_int8(dir: &Path) -> Result<()> {
-    let (f, size, sha, base) = DECODER_INT8_FILE;
-    fetch(base, f, &dir.join(f), size, sha, &|_| {})
+/// Whether `dest` is there whole, with the right SHA-256. One of the right size that isn't
+/// (damaged on disk after the download; every load would fail) is deleted.
+fn have_good_copy(dest: &Path, size: u64, sha256: &str) -> Result<bool> {
+    if !(dest.is_file() && dest.metadata()?.len() == size) {
+        return Ok(false);
+    }
+    if sha256_of(dest)? == sha256 {
+        return Ok(true);
+    }
+    eprintln!("{} is damaged: deleted", dest.display());
+    std::fs::remove_file(dest)?;
+    Ok(false)
+}
+
+/// After the model failed to load with all its files there: checks the files the app loads
+/// against their SHA-256 and deletes the damaged ones, so that `is_ready` is false and the
+/// download is offered again. Returns the names deleted. Hashes the model (about 0.5 s): call
+/// it off the event loop, once per failed load.
+pub fn remove_damaged(dir: &Path) -> Result<Vec<&'static str>> {
+    let loaded: Vec<_> = FILES.iter().filter(|f| [ENCODER, DECODER, TOKENIZER].contains(&f.0)).map(|f| (f.0, f.2, f.3)).collect();
+    remove_damaged_of(dir, &loaded)
+}
+
+/// `remove_damaged` for `files`: (name, size, SHA-256). A file that isn't there is left to the
+/// download; one of the wrong size or with the wrong SHA-256 is deleted.
+fn remove_damaged_of(dir: &Path, files: &[(&'static str, u64, &str)]) -> Result<Vec<&'static str>> {
+    let mut gone = Vec::new();
+    for &(name, size, sha) in files {
+        let path = dir.join(name);
+        if !path.is_file() || have_good_copy(&path, size, sha)? {
+            continue;
+        }
+        // have_good_copy deleted a damaged copy of the right size; one of another size goes here.
+        if path.exists() {
+            eprintln!("{} is the wrong size: deleted", path.display());
+            std::fs::remove_file(&path)?;
+        }
+        gone.push(name);
+    }
+    Ok(gone)
+}
+
+/// When `fetch` stops trying.
+#[derive(Default)]
+struct Tries {
+    /// Tries in a row that got nothing (a try that saved some of the file sets it back to 1).
+    attempt: u32,
+    /// Whole copies with the wrong SHA-256.
+    damaged: u32,
+    /// All tries.
+    total: u32,
+}
+
+impl Tries {
+    fn go_on(&self) -> bool {
+        self.attempt < ATTEMPTS && self.damaged < 2 && self.total < MAX_TRIES
+    }
+
+    /// A try that failed. Tries that got some of the file (`progressed`) don't count against
+    /// ATTEMPTS: a connection that keeps dropping still gets there. They count against MAX_TRIES.
+    fn failed(&mut self, progressed: bool) {
+        self.total += 1;
+        self.attempt = if progressed { 1 } else { self.attempt + 1 };
+    }
+
+    /// A whole copy whose SHA-256 is wrong: it is downloaded once more from the start; a
+    /// second bad copy is an error.
+    fn damaged(&mut self) {
+        self.total += 1;
+        self.damaged += 1;
+        self.attempt += 1;
+    }
 }
 
 /// HTTP client using the OS TLS stack (Security.framework / SChannel): no C toolchain needed to cross-build.
@@ -193,7 +333,7 @@ fn agent() -> ureq::Agent {
 
 /// Remote file sizes, without downloading (for `poodpim download --check`).
 pub fn remote_sizes() -> Result<Vec<(&'static str, u64)>> {
-    FILES.iter().map(|&(f, _, _, base)| Ok((f, remote_size(base, f)?))).collect()
+    FILES.iter().map(|&(name, remote, _, _)| Ok((name, remote_size(REPO_URL, remote)?))).collect()
 }
 
 fn remote_size(base: &str, file: &str) -> Result<u64> {
@@ -207,13 +347,12 @@ fn remote_size(base: &str, file: &str) -> Result<u64> {
 fn fetch(base: &str, file: &str, dest: &Path, size: u64, sha256: &str, progress: &dyn Fn(u64)) -> Result<()> {
     let part = part_path(dest);
     let mut last_err = None;
-    let mut attempt = 0;
-    let mut damaged = 0;
+    let mut tries = Tries::default();
     let saved = || part.metadata().map(|m| m.len()).unwrap_or(0);
-    while attempt < ATTEMPTS && damaged < 2 {
+    while tries.go_on() {
         let before = saved();
-        if attempt > 0 {
-            let wait = Duration::from_secs(2u64 << attempt.min(4)); // 4, 8, 16, 32, 32 s
+        if tries.attempt > 0 {
+            let wait = Duration::from_secs(2u64 << tries.attempt.min(4)); // 4, 8, 16, 32, 32 s
             eprintln!("download {file}: retrying in {} s ({:#})", wait.as_secs(), last_err.as_ref().unwrap());
             std::thread::sleep(wait);
         }
@@ -224,17 +363,13 @@ fn fetch(base: &str, file: &str, dest: &Path, size: u64, sha256: &str, progress:
                     std::fs::rename(&part, dest)?;
                     return Ok(());
                 }
-                // Download it once more from the start; a second bad copy is an error.
                 let _ = std::fs::remove_file(&part);
-                damaged += 1;
+                tries.damaged();
                 last_err = Some(anyhow!("{file} is damaged (SHA-256 {got}, expected {sha256})"));
-                attempt += 1;
             }
             Err(e) => {
                 last_err = Some(e);
-                // Tries that got some of the file don't count: a connection that keeps
-                // dropping still gets there.
-                attempt = if saved() > before { 1 } else { attempt + 1 };
+                tries.failed(saved() > before);
             }
         }
     }
@@ -303,11 +438,105 @@ fn sha256_of(path: &Path) -> Result<String> {
     }
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{DECODER, ENCODER, MAX_TRIES, TOKENIZER, Tries, have_good_copy, is_ready, remove_damaged, remove_damaged_of, sha256_of};
+    use crate::model::{NAME, version_line};
+
+    #[test]
+    fn version_line_names_the_version_and_the_model() {
+        assert_eq!(version_line(), format!("poodpim {} (OpenThai2.1 ASR Edge)", env!("CARGO_PKG_VERSION")));
+        assert_eq!(NAME, "OpenThai2.1 ASR Edge");
+    }
+
+    #[test]
+    fn a_download_that_keeps_getting_somewhere_still_ends() {
+        let mut tries = Tries::default();
+        let mut n = 0;
+        while tries.go_on() {
+            tries.failed(true); // some bytes every time, never the whole file
+            n += 1;
+        }
+        assert_eq!(n, MAX_TRIES);
+    }
+
+    #[test]
+    fn tries_that_get_nowhere_end_sooner() {
+        let mut tries = Tries::default();
+        let mut n = 0;
+        while tries.go_on() {
+            tries.failed(false);
+            n += 1;
+        }
+        assert_eq!(n, super::ATTEMPTS);
+        let mut tries = Tries::default();
+        tries.damaged();
+        assert!(tries.go_on(), "one bad copy: once more");
+        tries.damaged();
+        assert!(!tries.go_on(), "a second bad copy is an error");
+    }
+
+    #[test]
+    fn a_file_of_the_right_size_is_checked_and_a_damaged_one_goes() {
+        let d = std::env::temp_dir().join(format!("poodpim-download-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("encoder.onnx");
+        std::fs::write(&f, b"good bytes").unwrap();
+        let sha = sha256_of(&f).unwrap();
+        assert!(have_good_copy(&f, 10, &sha).unwrap());
+        assert!(f.exists());
+        assert!(!have_good_copy(&f, 11, &sha).unwrap(), "another size: fetched again");
+        std::fs::write(&f, b"bad! bytes").unwrap(); // same size, damaged on disk
+        assert!(!have_good_copy(&f, 10, &sha).unwrap());
+        assert!(!f.exists(), "the damaged copy is deleted, so that it is downloaded again");
+        assert!(!have_good_copy(&f, 10, &sha).unwrap(), "not there");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("poodpim-damaged-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn after_a_failed_load_only_damaged_files_go() {
+        let d = temp("some");
+        for (f, bytes) in [("good", "good bytes"), ("flipped", "bad! bytes"), ("short", "short"), ("mine.txt", "x")] {
+            std::fs::write(d.join(f), bytes).unwrap();
+        }
+        let good = sha256_of(&d.join("good")).unwrap();
+        let files = [("good", 10, good.as_str()), ("flipped", 10, good.as_str()), ("short", 10, good.as_str()), ("missing", 10, good.as_str())];
+        assert_eq!(remove_damaged_of(&d, &files).unwrap(), ["flipped", "short"]);
+        assert!(d.join("good").exists() && d.join("mine.txt").exists());
+        assert!(!d.join("flipped").exists() && !d.join("short").exists(), "damaged copies go, of any size");
+        assert_eq!(remove_damaged_of(&d, &files).unwrap(), Vec::<&str>::new(), "nothing left to delete");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_damaged_model_is_no_longer_ready() {
+        let d = temp("model");
+        for f in [ENCODER, DECODER, TOKENIZER, "meta.json"] {
+            std::fs::write(d.join(f), b"not the model").unwrap();
+        }
+        assert!(is_ready(&d));
+        let mut gone = remove_damaged(&d).unwrap();
+        gone.sort();
+        assert_eq!(gone, [DECODER, ENCODER, TOKENIZER], "only the files the app loads are checked");
+        assert!(!is_ready(&d), "so the download is offered again");
+        assert!(d.join("meta.json").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_dir;
+    use super::{OLD_FOLDER, OLD_MARKER, OldModel, ensure_dir, has_old_model, is_ready, remove_old_model};
     use std::path::PathBuf;
 
     fn temp(name: &str) -> PathBuf {
@@ -360,5 +589,119 @@ mod tests {
         assert!(e.contains("/Volumes/poodpim-no-such-drive/data/poodpim"), "{e}");
         assert!(!std::path::Path::new("/Volumes/poodpim-no-such-drive").exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A data folder whose OpenThai2.0 folder holds `files`.
+    fn data_with_old(name: &str, files: &[&str]) -> PathBuf {
+        let d = temp(name);
+        std::fs::create_dir_all(d.join(OLD_FOLDER)).unwrap();
+        for f in files {
+            std::fs::write(d.join(OLD_FOLDER).join(f), b"x").unwrap();
+        }
+        d
+    }
+
+    fn new_dir(d: &std::path::Path) -> PathBuf {
+        d.join("openthai2.1-asr-edge")
+    }
+
+    #[test]
+    fn ready_needs_the_21_files() {
+        let d = temp("ready");
+        for f in ["decoder_joint.onnx", "tokens.txt", "encoder.int8.onnx"] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        assert!(!is_ready(&d), "OpenThai2.0's files are not 2.1");
+        for f in [super::ENCODER, super::TOKENIZER] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        assert!(is_ready(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn removes_only_old_model_files() {
+        let d = data_with_old("known", &["encoder.int8.onnx", "encoder.int8.onnx.data", "tokens.txt", "decoder_joint.onnx.part", "my notes.txt"]);
+        assert!(has_old_model(&d));
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone);
+        let left: Vec<String> = std::fs::read_dir(d.join(OLD_FOLDER)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["my notes.txt"], "an unknown file stays, and so does its folder");
+        assert!(!has_old_model(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_emptied_folder_goes_too() {
+        let d = data_with_old("empty", &["encoder.int8.onnx", "decoder_joint.int8.onnx", "LICENSE"]);
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone);
+        assert!(!d.join(OLD_FOLDER).exists() && !d.join(OLD_MARKER).exists());
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone, "nothing left: nothing to do");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn never_in_the_folder_in_use() {
+        let d = data_with_old("current", &["decoder_joint.onnx", "LICENSE"]);
+        assert_eq!(remove_old_model(&d, &d.join(OLD_FOLDER)), OldModel::Skipped);
+        assert!(d.join(OLD_FOLDER).join("decoder_joint.onnx").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_removed_not_what_it_points_to() {
+        let d = data_with_old("link", &[]);
+        std::fs::write(d.join("precious.onnx"), b"x").unwrap();
+        std::os::unix::fs::symlink(d.join("precious.onnx"), d.join(OLD_FOLDER).join("encoder.onnx")).unwrap();
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone);
+        assert!(d.join("precious.onnx").exists(), "the link's target stays");
+        assert!(std::fs::symlink_metadata(d.join(OLD_FOLDER).join("encoder.onnx")).is_err(), "the link is gone");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_is_left_alone() {
+        let d = temp("linked-folder");
+        let target = d.join("elsewhere/openthai-asr");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("tokens.txt"), b"x").unwrap();
+        std::fs::write(target.join("keep.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(&target, d.join(OLD_FOLDER)).unwrap();
+        std::fs::write(d.join(OLD_MARKER), b"").unwrap();
+        assert!(!has_old_model(&d), "no upgrade prompt that promises a delete");
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Skipped);
+        assert!(target.join("tokens.txt").exists(), "links are never followed");
+        assert!(target.join("keep.txt").exists());
+        assert!(!d.join(OLD_MARKER).exists(), "no retry for a folder that is left alone");
+        assert!(std::fs::symlink_metadata(d.join(OLD_FOLDER)).unwrap().file_type().is_symlink(), "the link stays");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_delete_is_tried_again_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = data_with_old("retry", &["tokens.txt"]);
+        let old = d.join(OLD_FOLDER);
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Retry);
+        assert!(d.join(OLD_MARKER).exists());
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone);
+        assert!(!d.join(OLD_MARKER).exists() && !old.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn download_progress_for_people() {
+        assert_eq!(super::progress_text(12_400_000, 141_277_790), "12 / 141 MB");
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn the_size_people_see_is_the_download() {
+        let total: u64 = super::download::FILES.iter().map(|f| f.2).sum();
+        assert_eq!(format!("{} MB", (total as f64 / 1e6).round()), super::SIZE_TEXT);
     }
 }
