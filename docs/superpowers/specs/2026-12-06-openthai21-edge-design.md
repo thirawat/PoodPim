@@ -255,11 +255,22 @@ licence §4.5. The README says so in one line.
 
 ## Decisions
 
-Filled in after step 0:
-- boosting: kept or dropped;
-- precision: int8 or fp32;
-- CTC reading: in glow or not;
-- greedy blank bias.
+From step 0, 2026-12-06. The numbers are in `asr-eval/lab/ot21/RESULTS.md`, given as CER on mine / tech / BA after the app's postprocessing.
+
+- **Boosting: kept.**
+  - Settings: beam 6, reserve 2, bonus **1.0** (was 2.0), no emit bonus (`POODPIM_BEAM_BLANK_BIAS` default 0, was −0.5).
+  - Greedy (bias 0) gives 13.71 / 23.86 / 24.71; the beam gives 10.73 / 23.65 / 24.69.
+  - Bonus 2.0 pulls in terms that weren't said: 13.23 / 25.14 / 26.76.
+- **Precision: fp32.**
+  - The beam passes in int8 (9.06 / 23.23 / 25.08), but greedy on mine is 1.55 points worse than fp32 (13.23 → 14.78), over the 0.5 limit.
+  - The app downloads `encoder.onnx` and `decoder_joint.onnx` from iApp's pinned revision `783ff111a86527de0997a4ab9293a4b5fec84096`, 141 MB in all.
+  - §3's PoodPim model release (`model-openthai21-edge-int8-1`) is not made.
+- **CTC reading: not in glow.**
+  - Catches go up (tech 21 → 35%), but precision drops 5 points on tech and 13 on mine. The limit is 3.
+  - `ctc_head.onnx` is not shipped.
+- **Greedy blank bias: −1.5.**
+  - Greedy CER: 13.23 / 24.85 / 25.51 at −1.5, against 13.71 / 23.86 / 24.71 at 0. −1.5 is the lowest on mine; the spread on mine is under 0.6.
+  - Used for the greedy reading among the alternatives and for greedy without beam. Clips under 2 s keep −2.5.
 
 ## Out of scope
 
