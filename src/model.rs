@@ -1,41 +1,49 @@
-//! Where the OpenThai ASR model lives, and downloading it from Hugging Face.
+//! Where the speech model (OpenThai2.1 ASR Edge) lives, downloading it from Hugging Face, and
+//! removing the model that versions up to 1.0.10 used (OpenThai2.0 ASR Streaming).
 
 use std::path::{Path, PathBuf};
+
+#[cfg(feature = "desktop")]
+pub use download::{download, remote_sizes};
 
 /// The model files the app loads (OpenThai2.1 ASR Edge).
 pub const ENCODER: &str = "encoder.onnx";
 pub const DECODER: &str = "decoder_joint.onnx";
 pub const TOKENIZER: &str = "tokenizer.model";
+/// The model's folder in the data folder.
+pub const FOLDER: &str = "openthai2.1-asr-edge";
+/// Where OpenThai2.0 was kept, in the data folder.
+pub const OLD_FOLDER: &str = "openthai-asr";
+/// In the data folder while some of OpenThai2.0's files couldn't be deleted (Windows: a file
+/// still open); the next start tries again.
+pub const OLD_MARKER: &str = ".remove-2.0";
+/// OpenThai2.0's files as versions up to 1.0.10 downloaded them (the int8 build, the older
+/// fp32 one, the int8 decoder from PoodPim's release, the zip they came in). A partial
+/// download of each ends in `.part`.
+const OLD_FILES: [&str; 9] = [
+    "encoder.int8.onnx",
+    "encoder.int8.onnx.data",
+    "encoder.onnx",
+    "encoder.onnx.data",
+    "decoder_joint.onnx",
+    "decoder_joint.int8.onnx",
+    "tokens.txt",
+    "LICENSE",
+    "openthai2.0-asr-streaming-int8.asr.zip",
+];
 
-#[cfg(feature = "desktop")]
-pub use download::{download, download_decoder_int8, remote_sizes};
+#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
+/// A fixed revision of iApp's repo: the files PoodPim was measured with (asr-eval lab/ot21),
+/// whatever changes there later. download() checks each file's SHA-256.
+const REPO_URL: &str = "https://huggingface.co/iapp/OpenThai2.1-ASR-Edge-20261205/resolve/783ff111a86527de0997a4ab9293a4b5fec84096";
 
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-/// A fixed revision of the model repo: the files PoodPim was tuned and tested with, whatever
-/// changes there later (download() checks each file's SHA-256 against this revision).
-const REPO_URL: &str = "https://huggingface.co/iapp/OpenThai2.0-ASR-Streaming-ONNX/resolve/9f142a43e4d35a422c1c7dac40772ef707387ebc";
-/// The int8 build: encoder.int8.onnx, decoder_joint.onnx, tokens.txt (+ the weights file).
-/// On a 60-clip benchmark of fast Thai/English speech it was as accurate as fp32 (CER within
-/// half a point) with 0.99 GB instead of 2.6 GB of RAM and a 2.3x faster encoder.
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-const ZIP_NAME: &str = "openthai2.0-asr-streaming-int8.asr.zip";
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-const DATA_NAME: &str = "encoder.int8.onnx.data";
-const REQUIRED: [&str; 2] = ["decoder_joint.onnx", "tokens.txt"];
-/// decoder_joint.onnx quantized to int8 (tools/quantize-decoder.py), from PoodPim's own GitHub
-/// release: as accurate on tools/asr-eval, 2.7x faster beam search. Optional: without it (an
-/// older download, or no network) the fp32 decoder is used.
-pub const DECODER_INT8: &str = "decoder_joint.int8.onnx";
-#[cfg_attr(not(feature = "desktop"), allow(dead_code))]
-const RELEASE_URL: &str = "https://github.com/thirawat/PoodPim/releases/download/model-decoder-int8-1";
-
-/// `$POODPIM_MODEL_DIR`, else `<data dir>/poodpim/openthai-asr`
+/// `$POODPIM_MODEL_DIR`, else `<data dir>/poodpim/openthai2.1-asr-edge`
 /// (macOS: ~/Library/Application Support, Windows: %APPDATA%).
 pub fn model_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("POODPIM_MODEL_DIR") {
         return PathBuf::from(d);
     }
-    app_dir(dirs::data_dir()).join("openthai-asr")
+    app_dir(dirs::data_dir()).join(FOLDER)
 }
 
 /// `<base>/poodpim`. The app used to be called thocr: on first use, its old folder
@@ -84,35 +92,76 @@ pub fn ensure_dir(dir: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(target))
 }
 
+/// The files the app loads are all in `dir` (meta.json, LICENSE and NOTICE are downloaded for
+/// people, not loaded).
 pub fn is_ready(dir: &Path) -> bool {
-    REQUIRED.iter().all(|f| dir.join(f).is_file()) && encoder_path(dir).is_some()
+    [ENCODER, DECODER, TOKENIZER].iter().all(|f| dir.join(f).is_file())
 }
 
-/// The encoder graph: the int8 build if present, else full precision (`encoder.onnx`, what
-/// versions before 1.0.2 downloaded). Each needs its weights file (`<name>.data`) beside it.
-pub fn encoder_path(dir: &Path) -> Option<PathBuf> {
-    ["encoder.int8.onnx", "encoder.onnx"]
-        .iter()
-        .map(|f| dir.join(f))
-        .find(|p| p.is_file() && p.with_extension("onnx.data").is_file())
+/// Whether OpenThai2.0's files are in the data folder `data` (from a version up to 1.0.10).
+pub fn has_old_model(data: &Path) -> bool {
+    OLD_FILES.iter().any(|f| data.join(OLD_FOLDER).join(f).is_file())
 }
 
-/// The decoder: the int8 one if it has been downloaded, else the fp32 one from the zip.
-pub fn decoder_path(dir: &Path) -> PathBuf {
-    let int8 = dir.join(DECODER_INT8);
-    if int8.is_file() { int8 } else { dir.join("decoder_joint.onnx") }
+/// What `remove_old_model` did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OldModel {
+    /// None of OpenThai2.0's files are left.
+    Gone,
+    /// Some couldn't be deleted (Windows: still open). OLD_MARKER is set for the next start.
+    Retry,
+    /// Not done: the model in use (`current`) is in OpenThai2.0's folder.
+    Skipped,
 }
 
-/// The model in `dir` is the old full-precision one only (worth replacing with int8).
-pub fn is_fp32_only(dir: &Path) -> bool {
-    encoder_path(dir).is_some_and(|p| p.file_name().is_some_and(|n| n == "encoder.onnx"))
-}
-
-/// Deletes the full-precision encoder (2.4 GB) once the int8 one is in place.
-pub fn remove_fp32(dir: &Path) {
-    if encoder_path(dir).is_some_and(|p| p.file_name().is_some_and(|n| n == "encoder.int8.onnx")) {
-        let _ = std::fs::remove_file(dir.join("encoder.onnx"));
-        let _ = std::fs::remove_file(dir.join("encoder.onnx.data"));
+/// Deletes OpenThai2.0's files from `<data>/openthai-asr` by name, and the folder if that
+/// leaves it empty. Anything else in the folder stays, and so does the folder then.
+/// - A file that is a link is removed as a link; what it points to stays.
+/// - If the folder itself is a link, the files go from the folder it points to, and the link
+///   and that folder stay.
+/// - Nothing is deleted when the model in use (`current`) is in that folder: 2.0 and 2.1
+///   share file names (decoder_joint.onnx, LICENSE).
+///
+/// A failed delete leaves `<data>/.remove-2.0`, so that the next start tries again. Once
+/// everything is gone, the marker goes too.
+pub fn remove_old_model(data: &Path, current: &Path) -> OldModel {
+    let old = data.join(OLD_FOLDER);
+    let marker = data.join(OLD_MARKER);
+    let same = match (old.canonicalize(), current.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => old == current,
+    };
+    if same {
+        return OldModel::Skipped;
+    }
+    let mut failed = false;
+    for name in OLD_FILES {
+        for f in [name.to_string(), format!("{name}.part")] {
+            let p = old.join(&f);
+            let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+            if meta.is_dir() {
+                continue; // a folder with that name isn't one of 2.0's files
+            }
+            match std::fs::remove_file(&p) {
+                Ok(()) => eprintln!("removed OpenThai2.0's {}", p.display()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    eprintln!("can't remove {}: {e}", p.display());
+                    failed = true;
+                }
+            }
+        }
+    }
+    // The folder itself, if it is a real one (not a link) and now empty.
+    if std::fs::symlink_metadata(&old).is_ok_and(|m| m.is_dir()) {
+        let _ = std::fs::remove_dir(&old);
+    }
+    if failed {
+        let _ = std::fs::write(&marker, b"");
+        OldModel::Retry
+    } else {
+        let _ = std::fs::remove_file(&marker);
+        OldModel::Gone
     }
 }
 
@@ -126,62 +175,41 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use sha2::{Digest, Sha256};
 
-use super::{DATA_NAME, DECODER_INT8, RELEASE_URL, REPO_URL, ZIP_NAME, is_ready};
+use super::{DECODER, ENCODER, REPO_URL, TOKENIZER, is_ready};
 
-/// The files to download, their sizes, SHA-256 and where they are (the pinned revision in
-/// `REPO_URL`, the int8 decoder in PoodPim's release).
-const FILES: [(&str, u64, &str, &str); 4] = [
-    (DATA_NAME, 883_175_424, "39176685a17087bc45a2a002cdc760951ccc4781693780a59db2b2a05ae964a5", REPO_URL),
-    (ZIP_NAME, 109_014_005, "6714a3333dbbef388aab0a0623a73da19953d9473dc59b98a77dda1a48911553", REPO_URL),
-    ("LICENSE", 2_619, "116493ed1369502b5e29cc559a8fa009a371bae926e769038ebb09885b091221", REPO_URL),
-    DECODER_INT8_FILE,
+/// The files to download from the pinned revision in `REPO_URL`: (name in the model folder,
+/// path in the repo, size, SHA-256). Never ctc.onnx: the app uses the TDT head only.
+pub(super) const FILES: [(&str, &str, u64, &str); 6] = [
+    (ENCODER, "onnx/encoder.onnx", 115_283_854, "8a0ea0e3d1b840b69cbc2feeabbf00e11a7c15ca9acc5928b88788cdaa7917e1"),
+    (DECODER, "onnx/decoder_joint.onnx", 25_941_828, "e6639872668e2707c9af28f59abca759940e5b5d308972df3fa077d25456c9e2"),
+    (TOKENIZER, "onnx/tokenizer.model", 41_929, "c822212df292d1f21ed12733a45e5c6dc646e9cb566026f88f47ec7827b6f3a6"),
+    ("meta.json", "onnx/meta.json", 441, "22a041ce7206149c640053c78f77f450bf4eea01fe0b26c244e3e8d884fa143c"),
+    ("LICENSE", "LICENSE", 8_308, "ca77173c071044fa3b827c105e55da74207a28c4ff393795a1e5a908ee993462"),
+    ("NOTICE", "NOTICE", 1_430, "259104b007d67cde08eba9b3a18472202083025eb6947d23f5f6f4c00d38d0b8"),
 ];
-const DECODER_INT8_FILE: (&str, u64, &str, &str) =
-    (DECODER_INT8, 26_924_845, "f5f5a06684cb64e94487d9b1d411ec0829c7a6fa5c1af74c87c0e1a9577f6c7e", RELEASE_URL);
 /// Tries per file. Each try carries on from the bytes already saved.
 const ATTEMPTS: u32 = 6;
 /// No bytes for this long: the connection is stuck, start a new one (resuming).
 const STALL: Duration = Duration::from_secs(45);
 
-/// Downloads the int8 ONNX model (~1 GB). `progress(done_bytes, total_bytes)` is called as it goes.
+/// Downloads the model (141 MB). `progress(done_bytes, total_bytes)` is called as it goes.
 /// An interrupted download carries on where it stopped (also after quitting the app), and
 /// every file is checked against its SHA-256 before it is used.
 pub fn download(dir: &Path, progress: &dyn Fn(u64, u64)) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    let total: u64 = FILES.iter().map(|f| f.1).sum();
+    let total: u64 = FILES.iter().map(|f| f.2).sum();
     let mut done = 0u64;
-    for (f, size, sha, base) in FILES {
-        let dest = dir.join(f);
+    for (name, remote, size, sha) in FILES {
+        let dest = dir.join(name);
         if !(dest.is_file() && dest.metadata()?.len() == size) {
-            fetch(base, f, &dest, size, sha, &|n| progress(done + n, total))?;
+            fetch(REPO_URL, remote, &dest, size, sha, &|n| progress(done + n, total))?;
         }
         done += size;
     }
-    let zip_path = dir.join(ZIP_NAME);
-    let mut archive = zip::ZipArchive::new(File::open(&zip_path)?)?;
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        let Some(name) = entry.enclosed_name().and_then(|p| p.file_name().map(PathBuf::from)) else { continue };
-        // Through a temporary name: a file cut short (app quit mid-way) is never taken for a
-        // finished one.
-        let dest = dir.join(&name);
-        let tmp = part_path(&dest);
-        let mut out = File::create(&tmp)?;
-        std::io::copy(&mut entry, &mut out)?;
-        out.sync_all()?;
-        std::fs::rename(&tmp, &dest)?;
-    }
-    std::fs::remove_file(zip_path)?;
     if !is_ready(dir) {
         return Err(anyhow!("model files missing after download in {}", dir.display()));
     }
     Ok(())
-}
-
-/// Adds the int8 decoder to a model downloaded before it existed (27 MB).
-pub fn download_decoder_int8(dir: &Path) -> Result<()> {
-    let (f, size, sha, base) = DECODER_INT8_FILE;
-    fetch(base, f, &dir.join(f), size, sha, &|_| {})
 }
 
 /// HTTP client using the OS TLS stack (Security.framework / SChannel): no C toolchain needed to cross-build.
@@ -198,7 +226,7 @@ fn agent() -> ureq::Agent {
 
 /// Remote file sizes, without downloading (for `poodpim download --check`).
 pub fn remote_sizes() -> Result<Vec<(&'static str, u64)>> {
-    FILES.iter().map(|&(f, _, _, base)| Ok((f, remote_size(base, f)?))).collect()
+    FILES.iter().map(|&(name, remote, _, _)| Ok((name, remote_size(REPO_URL, remote)?))).collect()
 }
 
 fn remote_size(base: &str, file: &str) -> Result<u64> {
@@ -312,7 +340,7 @@ fn sha256_of(path: &Path) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_dir;
+    use super::{OLD_FOLDER, OLD_MARKER, OldModel, ensure_dir, has_old_model, is_ready, remove_old_model};
     use std::path::PathBuf;
 
     fn temp(name: &str) -> PathBuf {
@@ -364,6 +392,105 @@ mod tests {
         let e = ensure_dir(&link).unwrap_err();
         assert!(e.contains("/Volumes/poodpim-no-such-drive/data/poodpim"), "{e}");
         assert!(!std::path::Path::new("/Volumes/poodpim-no-such-drive").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// A data folder whose OpenThai2.0 folder holds `files`.
+    fn data_with_old(name: &str, files: &[&str]) -> PathBuf {
+        let d = temp(name);
+        std::fs::create_dir_all(d.join(OLD_FOLDER)).unwrap();
+        for f in files {
+            std::fs::write(d.join(OLD_FOLDER).join(f), b"x").unwrap();
+        }
+        d
+    }
+
+    fn new_dir(d: &std::path::Path) -> PathBuf {
+        d.join("openthai2.1-asr-edge")
+    }
+
+    #[test]
+    fn ready_needs_the_21_files() {
+        let d = temp("ready");
+        for f in ["decoder_joint.onnx", "tokens.txt", "encoder.int8.onnx"] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        assert!(!is_ready(&d), "OpenThai2.0's files are not 2.1");
+        for f in [super::ENCODER, super::TOKENIZER] {
+            std::fs::write(d.join(f), b"x").unwrap();
+        }
+        assert!(is_ready(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn removes_only_old_model_files() {
+        let d = data_with_old("known", &["encoder.int8.onnx", "encoder.int8.onnx.data", "tokens.txt", "decoder_joint.onnx.part", "my notes.txt"]);
+        assert!(has_old_model(&d));
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone);
+        let left: Vec<String> = std::fs::read_dir(d.join(OLD_FOLDER)).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["my notes.txt"], "an unknown file stays, and so does its folder");
+        assert!(!has_old_model(&d));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_emptied_folder_goes_too() {
+        let d = data_with_old("empty", &["encoder.int8.onnx", "decoder_joint.int8.onnx", "LICENSE"]);
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone);
+        assert!(!d.join(OLD_FOLDER).exists() && !d.join(OLD_MARKER).exists());
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone, "nothing left: nothing to do");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn never_in_the_folder_in_use() {
+        let d = data_with_old("current", &["decoder_joint.onnx", "LICENSE"]);
+        assert_eq!(remove_old_model(&d, &d.join(OLD_FOLDER)), OldModel::Skipped);
+        assert!(d.join(OLD_FOLDER).join("decoder_joint.onnx").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_removed_not_what_it_points_to() {
+        let d = data_with_old("link", &[]);
+        std::fs::write(d.join("precious.onnx"), b"x").unwrap();
+        std::os::unix::fs::symlink(d.join("precious.onnx"), d.join(OLD_FOLDER).join("encoder.onnx")).unwrap();
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone);
+        assert!(d.join("precious.onnx").exists(), "the link's target stays");
+        assert!(std::fs::symlink_metadata(d.join(OLD_FOLDER).join("encoder.onnx")).is_err(), "the link is gone");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_folder_loses_the_files_inside_and_stays() {
+        let d = temp("linked-folder");
+        let target = d.join("elsewhere/openthai-asr");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("tokens.txt"), b"x").unwrap();
+        std::fs::write(target.join("keep.txt"), b"x").unwrap();
+        std::os::unix::fs::symlink(&target, d.join(OLD_FOLDER)).unwrap();
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone);
+        assert!(!target.join("tokens.txt").exists());
+        assert!(target.join("keep.txt").exists());
+        assert!(std::fs::symlink_metadata(d.join(OLD_FOLDER)).unwrap().file_type().is_symlink(), "the link stays");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_delete_is_tried_again_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = data_with_old("retry", &["tokens.txt"]);
+        let old = d.join(OLD_FOLDER);
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o555)).unwrap();
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Retry);
+        assert!(d.join(OLD_MARKER).exists());
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone);
+        assert!(!d.join(OLD_MARKER).exists() && !old.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 }

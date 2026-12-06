@@ -100,8 +100,6 @@ enum UserEvent {
     /// What the unfinished part (the n-th of the recording, from 0) sounds like so far;
     /// true if only its end was transcribed (PREVIEW_WINDOW).
     Preview(u64, usize, String, bool),
-    /// The int8 decoder was added to a model downloaded before it existed.
-    DecoderInt8(Result<(), String>),
     Warmed(Result<u64, String>),
     ServerSettings(Option<(String, String)>),
     ApiKey(Option<String>),
@@ -121,10 +119,6 @@ enum UserEvent {
     CorrectionAnswer(Option<(String, String)>),
     /// "Remember this fix?" after a Recent pick: Some((heard, wanted)) if yes.
     RememberFix(Option<(String, String)>),
-    /// Answer to "replace the old model with the smaller one?".
-    ModelUpgradeAnswer(bool),
-    ModelUpgradeProgress(u64, u64),
-    ModelUpgradeDone(Result<(), String>),
     /// The Serverless-backend notice before "Transcribe a file…" was answered: true = go on.
     FileGoAhead(bool),
     /// From "Transcribe a file…": the file picked, or None if cancelled.
@@ -310,12 +304,6 @@ struct App {
     /// Replacements applied before pasting (corrections::user_file), reloaded when it changes.
     corrections: Corrections,
     corrections_modified: Option<std::time::SystemTime>,
-    /// The smaller model is being downloaded / is ready to replace the loaded one.
-    model_upgrading: bool,
-    model_swap_pending: bool,
-    remove_fp32_after_load: bool,
-    /// Fetching the int8 decoder was started this session (tried again at the next launch).
-    decoder_int8_started: bool,
     /// Bumped per file job, so the events of an older one are ignored.
     file_gen: u64,
     /// The file job's Cancel switch, while one runs.
@@ -503,10 +491,6 @@ pub fn run() -> Result<()> {
         vocabulary_modified: None,
         corrections: Corrections::default(),
         corrections_modified: None,
-        model_upgrading: false,
-        model_swap_pending: false,
-        remove_fp32_after_load: false,
-        decoder_int8_started: false,
         file_gen: 0,
         file_cancel: None,
         file_name: String::new(),
@@ -550,12 +534,11 @@ pub fn run() -> Result<()> {
                 // First launch in Local mode: ask about the model now, not on the first key press.
                 if app.state == State::NeedsModel {
                     app.offer_download();
-                } else if app.state == State::Idle || app.state == State::Loading {
-                    if app.state == State::Idle {
-                        app.announce_ready();
-                    }
-                    app.offer_model_upgrade();
+                } else if app.state == State::Idle {
+                    app.announce_ready();
                 }
+                // OpenThai2.0's files that couldn't be deleted last time (Windows: still open).
+                app.remove_old_model(true);
                 if update::supported() {
                     let p = proxy.clone();
                     std::thread::spawn(move || {
@@ -899,16 +882,8 @@ impl App {
                         if let Some(f) = std::env::var_os("POODPIM_TRANSCRIBE_FILE").filter(|_| self.file_gen == 0) {
                             self.start_file_job(f.into());
                         }
-                        // The int8 model loaded fine: the 2.4 GB full-precision one, left from before
-                        // 1.0.2 or from a switch that didn't finish, can go (remove_fp32 only acts
-                        // when the int8 model is there).
-                        let dir = model::model_dir();
-                        self.remove_fp32_after_load = false;
-                        if dir.join("encoder.onnx.data").exists() && !model::is_fp32_only(&dir) {
-                            model::remove_fp32(&dir);
-                            eprintln!("using the int8 model; removed the fp32 one");
-                        }
-                        self.fetch_decoder_int8();
+                        // 2.1 works on this computer: OpenThai2.0's files can go (spec §3).
+                        self.remove_old_model(false);
                     }
                     Err(e) => self.fail(&e),
                 }
@@ -1186,44 +1161,6 @@ impl App {
                     Err(e) => show_alert(format!("บันทึกไม่ได้: {e}")),
                 }
             }
-            UserEvent::ModelUpgradeAnswer(yes) => {
-                self.dialog_open = false;
-                if !yes {
-                    self.cfg.model_upgrade_declined = true;
-                    self.cfg.save();
-                    return;
-                }
-                self.model_upgrading = true;
-                let p = self.proxy.clone();
-                std::thread::spawn(move || {
-                    let last = std::cell::Cell::new(Instant::now());
-                    let r = model::download(&model::model_dir(), &|done, total| {
-                        if last.get().elapsed() > Duration::from_millis(500) {
-                            last.set(Instant::now());
-                            let _ = p.send_event(UserEvent::ModelUpgradeProgress(done, total));
-                        }
-                    });
-                    let _ = p.send_event(UserEvent::ModelUpgradeDone(r.map_err(|e| format!("{e:#}"))));
-                });
-            }
-            UserEvent::ModelUpgradeProgress(done, total) => {
-                if !self.busy() {
-                    self.status_text =
-                        format!("Downloading the smaller model… {:.1} / {:.1} GB", done as f64 / 1e9, total as f64 / 1e9);
-                }
-            }
-            UserEvent::ModelUpgradeDone(r) => {
-                self.model_upgrading = false;
-                match r {
-                    Ok(()) => self.model_swap_pending = true, // when the user isn't recording
-                    Err(e) => {
-                        eprintln!("model upgrade: {e}");
-                        if !self.busy() {
-                            self.status_text = self.ready_text();
-                        }
-                    }
-                }
-            }
             UserEvent::Part(generation, text) => self.type_part(generation, text),
             UserEvent::Readings(generation, text, alternatives) => {
                 if generation == self.rec_gen {
@@ -1244,13 +1181,6 @@ impl App {
                     self.overlay.set_glow(self.glow_pill.clone());
                 }
             }
-            UserEvent::DecoderInt8(r) => match r {
-                Ok(()) => {
-                    eprintln!("downloaded the int8 decoder: switching to it");
-                    self.model_swap_pending = true; // when the user isn't recording
-                }
-                Err(e) => eprintln!("int8 decoder: {e} (keeping the fp32 one)"),
-            },
             UserEvent::FileGoAhead(go) => {
                 // A recording may have started while the notice was up: then no picker.
                 if go && self.state == State::Idle {
@@ -1301,44 +1231,21 @@ impl App {
         }
     }
 
-    /// Models downloaded before the int8 decoder existed get it in the background (27 MB);
-    /// the model is loaded again with it once the user isn't recording.
-    fn fetch_decoder_int8(&mut self) {
-        let dir = model::model_dir();
-        if self.decoder_int8_started || dir.join(model::DECODER_INT8).is_file() || model::is_fp32_only(&dir) {
+    /// Deletes OpenThai2.0's files (model::remove_old_model): after 2.1 has loaded, or at
+    /// start (`retry`) only if an earlier try left some. Not with POODPIM_MODEL_DIR (a test or
+    /// eval setup): then the data folder's 2.0 copy isn't this run's to delete. File deletes
+    /// only, on the event loop: no thread, no event.
+    fn remove_old_model(&self, retry: bool) {
+        if std::env::var_os("POODPIM_MODEL_DIR").is_some() {
             return;
         }
-        self.decoder_int8_started = true;
-        let p = self.proxy.clone();
-        std::thread::spawn(move || {
-            let r = model::download_decoder_int8(&dir).map_err(|e| format!("{e:#}"));
-            let _ = p.send_event(UserEvent::DecoderInt8(r));
-        });
-    }
-
-    /// Versions before 1.0.2 downloaded the full-precision model (2.6 GB of RAM). Offers once
-    /// to replace it with the int8 one (1 GB of RAM, as accurate on tools/asr-eval).
-    fn offer_model_upgrade(&mut self) {
-        if self.cfg.backend != Backend::Local
-            || self.cfg.model_upgrade_declined
-            || self.model_upgrading
-            || self.dialog_open
-            || !model::is_fp32_only(&model::model_dir())
-        {
+        let data = model::app_dir(dirs::data_dir());
+        if retry && !data.join(model::OLD_MARKER).exists() {
             return;
         }
-        self.dialog_open = true;
-        let p = self.proxy.clone();
-        std::thread::spawn(move || {
-            let yes = platform::confirm(
-                "PoodPim มีโมเดลถอดเสียงรุ่นใหม่ที่ใช้หน่วยความจำน้อยลงราว 60% (1 GB แทน 2.6 GB) \
-                 ถอดเร็วขึ้น และแม่นเท่าเดิม\n\nดาวน์โหลด 1 GB (ระหว่างนี้ใช้งานได้ตามปกติ) \
-                 แล้วลบรุ่นเดิมเพื่อคืนพื้นที่ 2.4 GB?",
-                "ดาวน์โหลด",
-                "ไว้ทีหลัง",
-            );
-            let _ = p.send_event(UserEvent::ModelUpgradeAnswer(yes));
-        });
+        if model::remove_old_model(&data, &model::model_dir()) == model::OldModel::Retry {
+            eprintln!("some of OpenThai2.0's files are in use: trying again at the next start");
+        }
     }
 
     /// A Recent pick: copy the transcript with the option in place, then, if it is safe to
@@ -1451,18 +1358,6 @@ impl App {
                 Ok(()) => self.quit = true,
                 Err(e) => show_alert(format!("เปิด PoodPim เวอร์ชันใหม่ไม่ได้ กรุณาเปิดเอง: {e:#}")),
             }
-            return;
-        }
-        if self.model_swap_pending && self.cfg.backend == Backend::Local {
-            // Load the model again with the new files (int8 encoder or decoder) in place.
-            self.model_swap_pending = false;
-            if self.asleep {
-                return; // freed when idle: the next recording loads the new files anyway
-            }
-            self.remove_fp32_after_load = true;
-            self.asr = None;
-            self.load_gen += 1;
-            self.start_loading();
             return;
         }
         let Some(tag) = self.pending_update.take() else { return };

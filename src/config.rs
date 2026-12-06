@@ -45,8 +45,6 @@ pub struct Config {
     /// system's default. E.g. the Mac's own one, so Bluetooth headphones keep playing in
     /// high quality instead of switching to their headset mode.
     pub microphone: String,
-    /// Said "later" to replacing the old full-precision model with the smaller int8 one.
-    pub model_upgrade_declined: bool,
 }
 
 impl Default for Config {
@@ -64,7 +62,6 @@ impl Default for Config {
             live_preview: true,
             copy_only: false,
             microphone: String::new(),
-            model_upgrade_declined: false,
         }
     }
 }
