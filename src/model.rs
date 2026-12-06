@@ -99,8 +99,14 @@ pub fn is_ready(dir: &Path) -> bool {
 }
 
 /// Whether OpenThai2.0's files are in the data folder `data` (from a version up to 1.0.10).
+/// A folder that is a link doesn't count: `remove_old_model` leaves it alone.
 pub fn has_old_model(data: &Path) -> bool {
-    OLD_FILES.iter().any(|f| data.join(OLD_FOLDER).join(f).is_file())
+    let old = data.join(OLD_FOLDER);
+    !is_link(&old) && OLD_FILES.iter().any(|f| old.join(f).is_file())
+}
+
+fn is_link(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 /// What `remove_old_model` did.
@@ -110,15 +116,15 @@ pub enum OldModel {
     Gone,
     /// Some couldn't be deleted (Windows: still open). OLD_MARKER is set for the next start.
     Retry,
-    /// Not done: the model in use (`current`) is in OpenThai2.0's folder.
+    /// Not done: the model in use (`current`) is in OpenThai2.0's folder, or that folder is a
+    /// link (to a folder somewhere else, maybe a backup: nothing there is deleted).
     Skipped,
 }
 
 /// Deletes OpenThai2.0's files from `<data>/openthai-asr` by name, and the folder if that
 /// leaves it empty. Anything else in the folder stays, and so does the folder then.
 /// - A file that is a link is removed as a link; what it points to stays.
-/// - If the folder itself is a link, the files go from the folder it points to, and the link
-///   and that folder stay.
+/// - If the folder itself is a link, nothing is deleted: links are never followed.
 /// - Nothing is deleted when the model in use (`current`) is in that folder: 2.0 and 2.1
 ///   share file names (decoder_joint.onnx, LICENSE).
 ///
@@ -131,7 +137,8 @@ pub fn remove_old_model(data: &Path, current: &Path) -> OldModel {
         (Ok(a), Ok(b)) => a == b,
         _ => old == current,
     };
-    if same {
+    if same || is_link(&old) {
+        let _ = std::fs::remove_file(&marker);
         return OldModel::Skipped;
     }
     let mut failed = false;
@@ -465,16 +472,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_linked_folder_loses_the_files_inside_and_stays() {
+    fn a_linked_folder_is_left_alone() {
         let d = temp("linked-folder");
         let target = d.join("elsewhere/openthai-asr");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::write(target.join("tokens.txt"), b"x").unwrap();
         std::fs::write(target.join("keep.txt"), b"x").unwrap();
         std::os::unix::fs::symlink(&target, d.join(OLD_FOLDER)).unwrap();
-        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Gone);
-        assert!(!target.join("tokens.txt").exists());
+        std::fs::write(d.join(OLD_MARKER), b"").unwrap();
+        assert!(!has_old_model(&d), "no upgrade prompt that promises a delete");
+        assert_eq!(remove_old_model(&d, &new_dir(&d)), OldModel::Skipped);
+        assert!(target.join("tokens.txt").exists(), "links are never followed");
         assert!(target.join("keep.txt").exists());
+        assert!(!d.join(OLD_MARKER).exists(), "no retry for a folder that is left alone");
         assert!(std::fs::symlink_metadata(d.join(OLD_FOLDER)).unwrap().file_type().is_symlink(), "the link stays");
         let _ = std::fs::remove_dir_all(&d);
     }
