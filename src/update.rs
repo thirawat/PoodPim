@@ -687,7 +687,9 @@ mod tests {
     /// A directory junction at `link` to `target`: `mklink /J` needs no privilege.
     #[cfg(windows)]
     fn junction(link: &std::path::Path, target: &std::path::Path) {
-        let out = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        // cmd reads "/model" in "…\\drive/model" as a switch: give it backslashes only.
+        let win = |p: &std::path::Path| p.to_string_lossy().replace('/', "\\");
+        let out = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(win(link)).arg(win(target)).output().unwrap();
         assert!(out.status.success(), "mklink /J: {}", String::from_utf8_lossy(&out.stderr));
     }
 

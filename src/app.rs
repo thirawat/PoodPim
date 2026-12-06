@@ -714,7 +714,7 @@ impl App {
 
     fn ready_text(&self) -> String {
         match self.cfg.backend {
-            Backend::Local => "Ready · Local (OpenThai2.1 ASR Edge)".into(),
+            Backend::Local => format!("Ready · Local ({})", model::NAME),
             Backend::Lambda => "Ready · Serverless (AWS Lambda)".into(),
         }
     }

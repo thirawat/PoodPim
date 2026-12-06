@@ -61,6 +61,7 @@ USAGE:
   poodpim backend local|lambda    choose where speech is transcribed
   poodpim server <url>            set the Lambda Function URL; reads the API key from stdin
   poodpim config                  show settings (API key hidden)
+  poodpim --version               the app's version and its speech model
 
 Model folder: $POODPIM_MODEL_DIR or the per-user data folder (see `poodpim download`).";
 
@@ -73,6 +74,10 @@ fn main() -> Result<()> {
     }
     match args.first().map(String::as_str) {
         None | Some("run") => app::run(),
+        Some("--version" | "-V" | "version") => {
+            out!("{}", model::version_line());
+            Ok(())
+        }
         Some("transcribe") => transcribe(&args[1..]),
         Some("postprocess") => postprocess(&args[1..]),
         Some("nbest") => nbest(&args[1..]),

@@ -12,6 +12,14 @@ pub const LICENCE_NOTE: &str = "The model is under the OpenThai Community Licens
 free to use, except that an organisation earning over USD 10 million a year needs an Enterprise License \
 from iApp (sale@iapp.co.th) to use it commercially.";
 
+/// The speech model's name, for people.
+pub const NAME: &str = "OpenThai2.1 ASR Edge";
+
+/// `poodpim --version`: the app's version and the model it uses.
+pub fn version_line() -> String {
+    format!("poodpim {} ({NAME})", env!("CARGO_PKG_VERSION"))
+}
+
 /// The model files the app loads (OpenThai2.1 ASR Edge).
 pub const ENCODER: &str = "encoder.onnx";
 pub const DECODER: &str = "decoder_joint.onnx";
@@ -434,6 +442,13 @@ fn sha256_of(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{DECODER, ENCODER, MAX_TRIES, TOKENIZER, Tries, have_good_copy, is_ready, remove_damaged, remove_damaged_of, sha256_of};
+    use crate::model::{NAME, version_line};
+
+    #[test]
+    fn version_line_names_the_version_and_the_model() {
+        assert_eq!(version_line(), format!("poodpim {} (OpenThai2.1 ASR Edge)", env!("CARGO_PKG_VERSION")));
+        assert_eq!(NAME, "OpenThai2.1 ASR Edge");
+    }
 
     #[test]
     fn a_download_that_keeps_getting_somewhere_still_ends() {
