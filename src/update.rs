@@ -684,6 +684,72 @@ mod tests {
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
+    /// A directory junction at `link` to `target`: `mklink /J` needs no privilege.
+    #[cfg(windows)]
+    fn junction(link: &std::path::Path, target: &std::path::Path) {
+        let out = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        assert!(out.status.success(), "mklink /J: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// The same checks for a junction and a directory symlink made by `make_link`.
+    #[cfg(windows)]
+    fn links_are_removed_not_followed(name: &str, make_link: impl Fn(&std::path::Path, &std::path::Path)) {
+        let root = scratch(name);
+        // A link to a model on another drive.
+        let model = root.join("drive/model");
+        std::fs::create_dir_all(model.join("inner")).unwrap();
+        std::fs::write(model.join("encoder.onnx"), "model").unwrap();
+        std::fs::write(model.join("inner/file"), "x").unwrap();
+        let link = root.join("link");
+        make_link(&link, &model);
+        files::remove_all_you_can(&link);
+        assert!(std::fs::symlink_metadata(&link).is_err(), "the link is gone");
+        assert_eq!(std::fs::read_to_string(model.join("encoder.onnx")).unwrap(), "model");
+        assert_eq!(std::fs::read_to_string(model.join("inner/file")).unwrap(), "x");
+
+        // The data folder a link to a folder that holds other files: only PoodPim's go.
+        let shared = root.join("drive/shared");
+        fill_data(&shared, &["notes.txt", "photos/cat.jpg"]);
+        let data = root.join("poodpim");
+        make_link(&data, &shared);
+        assert_eq!(files::remove_data(&data, true), None);
+        assert!(std::fs::symlink_metadata(&data).is_ok(), "the link stays");
+        assert_eq!(names_in(&shared), ["notes.txt", "photos"]);
+        assert_eq!(std::fs::read_to_string(shared.join("photos/cat.jpg")).unwrap(), "theirs");
+
+        // A real data folder whose model folder is a link: the link goes, the model stays.
+        let data = root.join("real");
+        fill_data(&data, &[]);
+        std::fs::remove_dir_all(data.join(crate::model::FOLDER)).unwrap();
+        make_link(&data.join(crate::model::FOLDER), &model);
+        let note = files::remove_data(&data, true).expect("a note that the model stays");
+        assert!(note.contains("drive") && note.contains("model") && !note.contains(r"\\?\"), "{note}");
+        assert!(std::fs::symlink_metadata(&data).is_err(), "the data folder goes");
+        assert_eq!(std::fs::read_to_string(model.join("encoder.onnx")).unwrap(), "model", "the model stays");
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_removes_junctions_but_never_what_they_point_to() {
+        links_are_removed_not_followed("junction", junction);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn uninstall_removes_directory_symlinks_but_never_what_they_point_to() {
+        // A directory symlink needs the "create symbolic links" privilege, which Windows gives
+        // without elevation only in Developer Mode: where it can't be made, this case is skipped.
+        let probe = scratch("symlink-probe");
+        let can = std::os::windows::fs::symlink_dir(&probe, probe.parent().unwrap().join("probe-link")).is_ok();
+        let _ = std::fs::remove_dir_all(probe.parent().unwrap());
+        if !can {
+            eprintln!("skipped: no privilege to make a directory symlink");
+            return;
+        }
+        links_are_removed_not_followed("dir-symlink", |link, target| std::os::windows::fs::symlink_dir(target, link).unwrap());
+    }
+
     /// Downloads the real v1.0.1 Windows zip: `cargo test -- --ignored`.
     #[test]
     #[ignore]
