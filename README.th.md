@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <b>ภาษาไทย</b> · <a href="README.md">English</a>
+  <b>ภาษาไทย</b> · <a href="README.md">English</a> · <a href="https://thirawat.github.io/PoodPim/">เว็บไซต์และดาวน์โหลด</a>
 </p>
 
 <p align="center">
