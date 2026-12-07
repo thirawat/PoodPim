@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PoodPim · พูดพิมพ์ — พิมพ์ภาษาไทยด้วยเสียง บน Mac และ Windows</title>
+  <meta name="description" content="กดปุ่มค้าง พูดภาษาไทย แล้วปล่อย ข้อความจะถูกพิมพ์ลงตรงที่เคอร์เซอร์อยู่ ใช้ได้ทุกแอป ถอดเสียงในเครื่อง ฟรีและโอเพนซอร์ส">
+  <meta name="theme-color" content="#0b2a3a">
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="icon" href="icon-64.png" type="image/png" sizes="64x64">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="canonical" href="https://thirawat.github.io/PoodPim/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="PoodPim · พูดพิมพ์">
+  <meta property="og:description" content="กดค้าง พูดไทย ปล่อย ข้อความถูกพิมพ์ให้ในทุกแอป ถอดเสียงในเครื่อง ฟรี">
+  <meta property="og:url" content="https://thirawat.github.io/PoodPim/">
+  <meta property="og:image" content="https://thirawat.github.io/PoodPim/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anuphan:wght@500;700&family=IBM+Plex+Sans+Thai+Looped:wght@400;600&family=IBM+Plex+Mono:wght@500&display=swap">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="main.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">ข้ามไปเนื้อหา</a>
+
+  <header class="nav-edge wrap">
+    <a class="wordmark" href="./" aria-label="PoodPim หน้าแรก">
+      <img src="logo.svg" width="36" height="36" alt="">
+      <span>PoodPim <span class="wordmark__th">พูดพิมพ์</span></span>
+    </a>
+    <a class="btn btn--quiet" href="#install">ติดตั้ง</a>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" aria-labelledby="hero-title">
+      <div class="hero__text">
+        <h1 id="hero-title" class="hero__title reveal" style="--i:0">พูดไทย แล้วพิมพ์<span class="nowrap">ให้เลย<span class="caret" aria-hidden="true"></span></span></h1>
+        <p class="hero__lede reveal" style="--i:1">
+          กดปุ่ม <kbd>Option ขวา</kbd> ค้างไว้ (Windows ใช้ <kbd>Alt ขวา</kbd>) พูด แล้วปล่อย
+          ข้อความจะถูกพิมพ์ลงตรงที่เคอร์เซอร์อยู่ ใน LINE, Word, Chrome หรือแอปไหนก็ได้
+          ถอดเสียงในเครื่องของคุณเอง ไม่ต้องต่อเน็ต
+        </p>
+        <div class="downloads reveal" style="--i:2" data-downloads>
+          <a class="btn btn--primary" data-os="mac" href="https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-mac.pkg">ดาวน์โหลดสำหรับ Mac</a>
+          <a class="btn btn--primary" data-os="windows" href="https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-windows-setup.exe">ดาวน์โหลดสำหรับ Windows</a>
+        </div>
+        <p class="hero__meta reveal" style="--i:3">
+          ฟรีและโอเพนซอร์ส · <span data-version>เวอร์ชันล่าสุด</span><br>
+          Mac ชิป M1 ขึ้นไป (macOS 13.4+) · Windows 10/11 64-bit
+        </p>
+        <p class="hero__phone" data-phone hidden>PoodPim ใช้บนคอมพิวเตอร์ เปิดหน้านี้บน Mac หรือ Windows เพื่อดาวน์โหลด</p>
+      </div>
+      <figure class="shot hero__shot">
+        <video data-demo src="demo.mp4" poster="img/poster.jpg" width="960" height="540"
+               autoplay muted loop playsinline controls preload="auto"
+               aria-label="ตัวอย่าง 2 แบบ: กด Option ขวาค้างไว้แล้วพูด แถบลอยแสดงคำที่ได้ยิน ปล่อยปุ่มแล้วประโยคปรากฏในโน้ต และแตะ Option ขวาครั้งเดียวแล้วพูดสองประโยค ประโยคแรกถูกพิมพ์ทันทีที่หยุดหายใจ"></video>
+        <figcaption>ตัวอย่างการใช้งานจริง 19 วินาที</figcaption>
+      </figure>
+    </section>
+
+    <section class="tour" aria-labelledby="tour-title">
+      <div class="wrap">
+        <h2 id="tour-title" class="section-title">ใช้ยังไง</h2>
+        <p class="section-lede">สามจังหวะ ไม่ต้องเปิดหน้าต่างไหน ไม่ต้องสลับแอป</p>
+
+        <ol class="tour__steps" role="list">
+          <li class="tour__step">
+            <figure class="shot shot--night">
+              <img src="img/hold.jpg" width="576" height="324" loading="lazy"
+                   alt="ปุ่ม Option ขวาถูกกดค้าง แถบลอยด้านล่างจอขึ้นสีแดงพร้อมคำว่า กำลังฟัง">
+            </figure>
+            <div class="tour__text">
+              <span class="tour__num" aria-hidden="true">1</span>
+              <h3>กดค้าง</h3>
+              <p>กด <kbd>Option ขวา</kbd> ค้างไว้ (Windows: <kbd>Alt ขวา</kbd>) แถบลอยด้านล่างจอขึ้นสีแดง แปลว่ากำลังฟัง</p>
+            </div>
+          </li>
+          <li class="tour__step">
+            <figure class="shot shot--night">
+              <img src="img/words.jpg" width="576" height="324" loading="lazy"
+                   alt="ระหว่างพูด แถบลอยแสดงคำที่ได้ยิน: สวัสดีครับวันนี้อากาศดีมากผม">
+            </figure>
+            <div class="tour__text">
+              <span class="tour__num" aria-hidden="true">2</span>
+              <h3>พูด</h3>
+              <p>แถบลอยแสดงคำที่แอปได้ยินจนถึงตอนนี้ พูดได้ยาวถึง 10 นาทีต่อครั้ง</p>
+            </div>
+          </li>
+          <li class="tour__step">
+            <figure class="shot shot--night">
+              <img src="img/done.jpg" width="608" height="342" loading="lazy"
+                   alt="ปล่อยปุ่มแล้ว ประโยคถูกพิมพ์ลงในโน้ต แถบลอยขึ้นว่า พิมพ์แล้ว">
+            </figure>
+            <div class="tour__text">
+              <span class="tour__num" aria-hidden="true">3</span>
+              <h3>ปล่อย</h3>
+              <p>ข้อความถูกพิมพ์ลงตรงที่เคอร์เซอร์อยู่ เว้นวรรคให้ และพูด “สองร้อยห้าสิบ” ได้ “250”</p>
+            </div>
+          </li>
+        </ol>
+
+        <div class="tour__tap">
+          <figure class="shot shot--night">
+            <img src="img/tap.jpg" width="960" height="540" loading="lazy"
+                 alt="โหมดแตะ: ประโยค เราต้องใช้ GPU ของ Nvidia เพื่อ train model ถูกพิมพ์ลงโน้ตแล้ว ขณะที่ยังพูดประโยคต่อไปอยู่">
+          </figure>
+          <div class="tour__text">
+            <h3>หรือแตะครั้งเดียว แล้วพูดยาวๆ</h3>
+            <p>ไม่ต้องกดค้าง แตะปุ่มหนึ่งครั้งแล้วพูดไปเรื่อยๆ ทุกครั้งที่หยุดหายใจ ช่วงที่พูดจบแล้วจะถูกพิมพ์ทันที แตะอีกครั้งเมื่อพูดจบ</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="more wrap" aria-labelledby="more-title">
+      <h2 id="more-title" class="section-title">ทำอะไรได้อีก</h2>
+      <dl class="more__list">
+        <div>
+          <dt>ไทยปนอังกฤษ</dt>
+          <dd>ใส่ชื่อสินค้า ชื่อโปรเจกต์ หรือศัพท์ในงานลงใน “คำศัพท์ของฉัน” แล้วคำอังกฤษจะออกมาถูกบ่อยขึ้น แอปใส่ศัพท์เทคไว้ให้ราว 450 คำ</dd>
+        </div>
+        <div>
+          <dt>แก้คำที่ผิดซ้ำๆ</dt>
+          <dd>คำไหนแอปได้ยินผิดแบบเดิมบ่อยๆ บอกครั้งเดียว ครั้งต่อไปแอปแก้ให้เอง</dd>
+        </div>
+        <div>
+          <dt>คำที่ไม่แน่ใจจะเรืองแสง</dt>
+          <dd>คำที่แอปไม่แน่ใจจะขึ้นสีเหลืองในแถบลอย ดูคำอื่นที่อาจเป็นไปได้ที่เมนู Recent</dd>
+        </div>
+        <div>
+          <dt>ถอดเสียงจากไฟล์</dt>
+          <dd>ถอดไฟล์อัดเสียงประชุม วิดีโอ หรือคลิป YouTube ที่โหลดมา ออกมาเป็นไฟล์ข้อความ .txt ไฟล์ยาว 1 ชั่วโมงใช้เวลาราว 2.5 นาทีบน MacBook M3</dd>
+        </div>
+        <div>
+          <dt>ใช้จาก command line</dt>
+          <dd>สั่ง <code>poodpim transcribe</code> จากสคริปต์ หรือให้ AI agent อย่าง Claude Code เรียกใช้เองก็ได้</dd>
+        </div>
+        <div>
+          <dt>ใช้กันทั้งทีม</dt>
+          <dd>ตั้งเซิร์ฟเวอร์ถอดเสียงบนบัญชี AWS ของทีมเอง เครื่องที่ RAM น้อยก็ใช้ได้</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="facts" aria-labelledby="facts-title">
+      <div class="wrap">
+        <h2 id="facts-title" class="visually-hidden">ตัวเลขจริง</h2>
+        <ul class="facts__row" role="list">
+          <li><span class="facts__num">141 MB</span><span class="facts__label">โหลดโมเดลครั้งเดียวตอนเปิดแอปครั้งแรก</span></li>
+          <li><span class="facts__num">~0.3 วิ</span><span class="facts__label">ถอดประโยคยาว 6 วินาที บน MacBook M3</span></li>
+          <li><span class="facts__num">~0.4 GB</span><span class="facts__label">หน่วยความจำที่ใช้เพิ่มตอนถอดเสียง</span></li>
+          <li><span class="facts__num">10 นาที</span><span class="facts__label">พูดได้ยาวสุดต่อครั้ง</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="install" class="install wrap" aria-labelledby="install-title">
+      <h2 id="install-title" class="section-title">ติดตั้ง</h2>
+      <p class="section-lede">ดาวน์โหลด ดับเบิลคลิก แล้วกดตามทีละขั้น ไม่ต้องพิมพ์คำสั่ง</p>
+
+      <div class="install__cols">
+        <article class="install__os" data-os-panel="mac" aria-labelledby="mac-title">
+          <h3 id="mac-title">Mac</h3>
+          <p class="install__req">ชิป Apple M1 ขึ้นไป · macOS 13.4 ขึ้นไป</p>
+          <a class="btn btn--primary" href="https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-mac.pkg">ดาวน์โหลดสำหรับ Mac</a>
+          <ol class="install__steps">
+            <li>ดับเบิลคลิกไฟล์ที่โหลดมา macOS จะเตือนว่าตรวจสอบไฟล์ไม่ได้ ให้กด <b>Done</b></li>
+            <li>เปิด <b>System Settings › Privacy &amp; Security</b> เลื่อนลงล่าง กด <b>Open Anyway</b> ใส่รหัสผ่านเครื่อง แล้วกด <b>Open</b> (macOS 14: คลิกขวาที่ไฟล์ › Open › Open)</li>
+            <li>ตัวติดตั้งพาไปทีละขั้น: กด Continue, Agree แล้ว Install (ใส่รหัสผ่านเครื่องอีกครั้ง)</li>
+            <li>เสร็จแล้ว PoodPim เปิดเอง ดูไอคอนไมโครโฟนที่แถบเมนูด้านบนขวา แอปจะขอสิทธิ์ใช้ไมโครโฟนและ Accessibility</li>
+          </ol>
+        </article>
+
+        <article class="install__os" data-os-panel="windows" aria-labelledby="win-title">
+          <h3 id="win-title">Windows</h3>
+          <p class="install__req">Windows 10 หรือ 11 แบบ 64-bit</p>
+          <a class="btn btn--primary" href="https://github.com/thirawat/PoodPim/releases/latest/download/PoodPim-windows-setup.exe">ดาวน์โหลดสำหรับ Windows</a>
+          <ol class="install__steps">
+            <li>ถ้าเบราว์เซอร์เตือนว่าไฟล์ไม่ค่อยมีคนโหลด ให้เลือกเก็บไฟล์ไว้ (Edge: กด … › Keep)</li>
+            <li>ดับเบิลคลิกไฟล์ ถ้าขึ้นหน้าจอสีน้ำเงิน “Windows protected your PC” ให้กด <b>More info</b> แล้ว <b>Run anyway</b></li>
+            <li>ตัวติดตั้งพาไปทีละขั้น: กด <b>ต่อไป</b>, <b>ตกลง</b> แล้วกด <b>เสร็จสิ้น</b> โดยติ๊ก “เปิด PoodPim” ไว้ (ถ้า Windows เป็นภาษาอังกฤษ: Next, I Agree, Finish) ถ้า Windows ถามสิทธิ์เพื่อติดตั้ง Microsoft Visual C++ Runtime ให้กด <b>Yes</b></li>
+            <li>PoodPim อยู่ที่ไอคอนไมโครโฟนมุมขวาล่างของจอ ถ้าไม่เห็น กดลูกศร ^ ข้างนาฬิกา</li>
+          </ol>
+        </article>
+      </div>
+
+      <p class="install__why">ทำไมเครื่องถึงเตือน: PoodPim แจกฟรี จึงไม่ได้ซื้อใบรับรองแบบเสียเงินของ Apple และ Microsoft โค้ดทั้งหมดเปิดให้ดูได้ <a href="https://github.com/thirawat/PoodPim">บน GitHub</a></p>
+      <p class="install__first">เปิดแอปครั้งแรก แอปจะถามให้ดาวน์โหลดโมเดลถอดเสียง 141 MB ครั้งเดียว หลังจากนั้นใช้ได้โดยไม่ต้องต่อเน็ต</p>
+
+      <details class="cmd">
+        <summary>ถนัดใช้คำสั่งมากกว่า</summary>
+        <div class="cmd__body">
+          <p>คำสั่งเดียว: ดาวน์โหลดเวอร์ชันล่าสุด ตรวจว่าไฟล์ไม่เสียหาย ติดตั้ง แล้วเปิดแอปให้ ไม่ต้องกด Open Anyway</p>
+          <div class="cmd__item">
+            <p class="cmd__label">Mac: เปิด Terminal แล้ววาง</p>
+            <div class="cmd__line">
+              <code>curl -fsSL https://raw.githubusercontent.com/thirawat/PoodPim/main/install.sh | sh</code>
+              <button class="btn btn--copy" type="button" data-copy>คัดลอก</button>
+              <span class="visually-hidden" aria-live="polite" data-copy-status></span>
+            </div>
+          </div>
+          <div class="cmd__item">
+            <p class="cmd__label">Windows: เปิด PowerShell แล้ววาง</p>
+            <div class="cmd__line">
+              <code>irm https://raw.githubusercontent.com/thirawat/PoodPim/main/install.ps1 | iex</code>
+              <button class="btn btn--copy" type="button" data-copy>คัดลอก</button>
+              <span class="visually-hidden" aria-live="polite" data-copy-status></span>
+            </div>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <section class="trust wrap" aria-labelledby="trust-title">
+      <h2 id="trust-title" class="section-title">เสียงของคุณอยู่ในเครื่องคุณ</h2>
+      <div class="trust__cols">
+        <div>
+          <h3>ความเป็นส่วนตัว</h3>
+          <p>ค่าเริ่มต้นคือถอดเสียงในเครื่อง เสียงและข้อความไม่ถูกส่งออกไปไหน แอปติดต่อ GitHub วันละครั้งเพื่อเช็คเวอร์ชันใหม่ และถามก่อนอัปเดตทุกครั้ง ไม่ส่งข้อมูลการใช้งาน log บันทึกแค่เวลาและ error ไม่มีข้อความที่พูด</p>
+        </div>
+        <div>
+          <h3>ฟรี และใช้ได้ถูกลิขสิทธิ์</h3>
+          <p>โค้ดของ PoodPim ใช้สัญญาอนุญาต MIT ส่วนโมเดล <a href="https://openthai.ai/openthai2p1-asr-edge?ref=powered-by">OpenThai2.1 ASR Edge</a> ของ iApp Technology ใช้ OpenThai Community License 1.0 ใช้ฟรีสำหรับงานส่วนตัว และใช้เชิงพาณิชย์ได้ฟรีถ้าองค์กรมีรายได้ไม่เกิน 10 ล้านดอลลาร์สหรัฐต่อปี องค์กรที่ใหญ่กว่านั้นต้องขอ Enterprise License จาก iApp ก่อน</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot-letter wrap">
+    <p class="foot-letter__close">ขอให้พูดสนุก พิมพ์สบาย<br><span class="foot-letter__sign">— PoodPim</span></p>
+    <p class="foot-letter__ps">ป.ล. เจอปัญหาหรืออยากได้อะไรเพิ่ม <a href="https://github.com/thirawat/PoodPim/issues">เปิด issue บน GitHub</a> ได้เลย</p>
+    <ul class="foot-letter__links" role="list">
+      <li><a href="https://github.com/thirawat/PoodPim">GitHub</a></li>
+      <li><a href="https://github.com/thirawat/PoodPim/releases">ทุกเวอร์ชัน</a></li>
+      <li><a href="https://github.com/thirawat/PoodPim/blob/main/README.md" lang="en">English</a></li>
+    </ul>
+  </footer>
+
+  <aside class="cta-sticky" data-sticky aria-label="ดาวน์โหลด" hidden>
+    <span class="cta-sticky__note">PoodPim ฟรี สำหรับ Mac และ Windows</span>
+    <a class="btn btn--primary btn--small" data-sticky-link href="#install">ดาวน์โหลด</a>
+  </aside>
+</body>
+</html>
