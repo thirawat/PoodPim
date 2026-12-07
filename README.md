@@ -113,7 +113,7 @@ uninstall.
 The model hears English words in Thai speech but may spell them by ear ("จีพียู").
 
 - **My vocabulary** (Settings): words the model should favour, one per line, written the way
-  you want them. It starts with ~340 tech terms. Avoid short words that sound like Thai ones
+  you want them. It starts with ~450 tech terms. Avoid short words that sound like Thai ones
   (LINE ~ "ไลน์").
 - **Corrections** (Settings, or menu › Add correction…, or Recent › Fix a word…): replacements
   applied after every transcription, one per line:

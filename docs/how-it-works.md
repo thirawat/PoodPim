@@ -154,7 +154,7 @@ The model hears many English words in Thai speech but spells them by ear ("à¸ˆà¸
 `--thai-only` in the CLI, decoding is greedy without the vocabulary):
 
 - **Hotwords.** Words in the user's vocabulary file are favoured while decoding. The file is
-  created from [assets/vocabulary.txt](../assets/vocabulary.txt), ~340 tech terms and words
+  created from [assets/vocabulary.txt](../assets/vocabulary.txt), ~450 tech terms and words
   Thai developers say in English. Decoding is a TDT beam search with 6 hypotheses. Each
   hypothesis is on its own frame, and those on the earliest frame go through the decoder in one
   batched call, with up to 10 pieces per 80 ms frame. The terms are kept in a character trie,
