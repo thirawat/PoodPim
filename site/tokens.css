@@ -1,0 +1,71 @@
+/* Hallmark · macrostructure: 05 Workbench · tone: warm, plain Thai · anchor hue: 195 (logo teal)
+ * theme: custom (tuned) · paper: light · display: Anuphan · body: IBM Plex Sans Thai Looped
+ */
+:root {
+  /* paper and ink, tinted toward the logo's teal */
+  --color-paper:        oklch(97.6% 0.008 190);
+  --color-paper-2:      oklch(94.6% 0.014 190);
+  --color-rule:         oklch(86% 0.016 200);
+  --color-neutral:      oklch(50% 0.022 210);
+  --color-muted:        oklch(39% 0.026 215);
+  --color-ink:          oklch(23% 0.035 228);
+
+  /* accent: the logo's teal, deepened so paper text on it reads */
+  --color-accent:       oklch(47% 0.088 196);
+  --color-accent-hover: oklch(41% 0.08 200);
+  --color-accent-ink:   oklch(98.5% 0.006 190);
+  --color-accent-soft:  oklch(92% 0.04 188);
+
+  /* the logo's amber caret: used only for the typing caret and step numbers on dark */
+  --color-spark:        oklch(84% 0.15 78);
+
+  /* the night band, same sky as the demo */
+  --color-night:        oklch(21% 0.04 232);
+  --color-night-2:      oklch(26% 0.045 228);
+  --color-night-rule:   oklch(38% 0.04 220);
+  --color-night-ink:    oklch(95.5% 0.01 190);
+  --color-night-muted:  oklch(80% 0.022 200);
+
+  --color-focus:        oklch(56% 0.17 52);
+  --color-shadow:       oklch(23% 0.035 228 / 0.16);
+
+  /* type: 2 + 1 */
+  --font-display: "Anuphan", "IBM Plex Sans Thai Looped", sans-serif;
+  --font-body:    "IBM Plex Sans Thai Looped", "Anuphan", sans-serif;
+  --font-mono:    "IBM Plex Mono", ui-monospace, monospace;
+
+  --text-xs:  0.8125rem;
+  --text-sm:  0.9375rem;
+  --text-md:  1.0625rem;
+  --text-lg:  1.25rem;
+  --text-xl:  clamp(1.375rem, 1.1rem + 1vw, 1.75rem);
+  --text-2xl: clamp(1.75rem, 1.3rem + 2vw, 2.5rem);
+  --text-3xl: clamp(2.25rem, 1.4rem + 4vw, 4rem);
+  --text-num: clamp(2rem, 1.5rem + 2.4vw, 3rem);
+
+  /* spacing, 4 px steps */
+  --space-3xs: 0.25rem;
+  --space-2xs: 0.5rem;
+  --space-xs:  0.75rem;
+  --space-sm:  1rem;
+  --space-md:  1.5rem;
+  --space-lg:  2rem;
+  --space-xl:  3rem;
+  --space-2xl: 4rem;
+  --space-3xl: 6rem;
+  --space-4xl: 8rem;
+  --page-gutter: clamp(1rem, 4vw, 2.5rem);
+  --page-max: 72rem;
+
+  --radius-sm: 0.5rem;
+  --radius-md: 0.875rem;
+  --rule-hair: 1px;
+
+  /* motion */
+  --ease-out:    cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in:     cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms;
+  --dur-short: 220ms;
+  --dur-long:  420ms;
+}
